@@ -22,7 +22,6 @@ import java.util.*;
 public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final String GUI_TITLE = "Living Factions";
-
     private FactionManager fm;
     private BotManager bm;
     private WarAndAudioManager wam;
@@ -31,10 +30,8 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
     public void onEnable() {
         fm = new FactionManager(this);
         fm.start();
-
         bm = new BotManager(this, fm);
         bm.start();
-
         wam = new WarAndAudioManager(this, fm, bm);
         wam.start();
 
@@ -115,7 +112,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                 boolean enabled = wam.toggleMusic(p);
                 p.sendMessage(enabled ? "§aDynamic battle & boss music enabled." : "§eDynamic battle & boss music muted.");
             }
-                        case "info" -> {
+                            case "info" -> {
                 Faction f = args.length > 1 ? fm.get(args[1]) : fm.getPlayerFaction(p.getUniqueId());
                 if (f == null) { p.sendMessage("§cFaction not found (or you aren't in one)."); return true; }
                 p.sendMessage("§6§l=== " + f.name + " ===");
@@ -172,15 +169,10 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
             lore.add(Component.text("Active Bots: " + bm.countBots(f), NamedTextColor.AQUA));
             lore.add(Component.text("Wars: " + (f.wars.isEmpty() ? "Peaceful" : String.join(", ", f.wars)), NamedTextColor.RED));
             lore.add(Component.empty());
-            if (playerFac == null) {
-                lore.add(Component.text("Tap to JOIN this faction", NamedTextColor.YELLOW));
-            } else if (playerFac == f) {
-                lore.add(Component.text("Your Faction! Use /lf coup to challenge leader", NamedTextColor.GOLD));
-            } else if (fm.isAtWar(playerFac, f)) {
-                lore.add(Component.text("AT WAR! Tap to make peace", NamedTextColor.RED));
-            } else {
-                lore.add(Component.text("Tap to DECLARE WAR on this faction", NamedTextColor.RED));
-            }
+            if (playerFac == null) lore.add(Component.text("Tap to JOIN this faction", NamedTextColor.YELLOW));
+            else if (playerFac == f) lore.add(Component.text("Your Faction! Use /lf coup to challenge leader", NamedTextColor.GOLD));
+            else if (fm.isAtWar(playerFac, f)) lore.add(Component.text("AT WAR! Tap to make peace", NamedTextColor.RED));
+            else lore.add(Component.text("Tap to DECLARE WAR on this faction", NamedTextColor.RED));
             meta.lore(lore);
             item.setItemMeta(meta);
             inv.setItem(slot++, item);
