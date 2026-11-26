@@ -1,0 +1,22 @@
+name: LivingFactions
+version: '${project.version}'
+main: com.livingfactions.LivingFactionsPlugin
+api-version: '1.21'
+author: LivingFactions
+description: AI bot factions, dynamic wealth, wars, and takeovers.
+softdepend: [Citizens]
+
+commands:
+  lf:
+    description: Main LivingFactions command (opens the faction GUI).
+    usage: /<command> [create|join|leave|war|coup|list|info|reload]
+    aliases: [livingfactions]
+    permission: livingfactions.use
+
+permissions:
+  livingfactions.use:
+    description: Allows use of /lf and /livingfactions.
+    default: true
+  livingfactions.admin:
+    description: Allows admin actions such as reloading and managing bot factions.
+    default: op
