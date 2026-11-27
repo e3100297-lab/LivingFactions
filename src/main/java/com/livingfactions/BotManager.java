@@ -313,10 +313,10 @@ public class BotManager implements Listener {
                 Equipment eq = npc.getOrAddTrait(Equipment.class);
                 int idx = t.ordinal();
                 eq.set(Equipment.EquipmentSlot.HAND, gear(WEAPON[idx], SHARP[idx], true));
-                eq.set(Equipment.EquipmentSlot.HELMET, gear(ARMOR[idx], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.CHESTPLATE, gear(ARMOR[idx], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.LEGGINGS, gear(ARMOR[idx], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.BOOTS, gear(ARMOR[idx], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.HELMET, gear(ARMOR[idx][0], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.CHESTPLATE, gear(ARMOR[idx][1], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.LEGGINGS, gear(ARMOR[idx][2], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.BOOTS, gear(ARMOR[idx][3], PROT[idx], false));
                 if (OFFHAND[idx] != Material.AIR) eq.set(Equipment.EquipmentSlot.OFF_HAND, new ItemStack(OFFHAND[idx]));
             }
         }
@@ -330,10 +330,10 @@ public class BotManager implements Listener {
             int idx = t.ordinal();
             if (eq != null) {
                 eq.setItemInMainHand(gear(WEAPON[idx], SHARP[idx], true));
-                eq.setHelmet(gear(ARMOR[idx], PROT[idx], false));
-                eq.setChestplate(gear(ARMOR[idx], PROT[idx], false));
-                eq.setLeggings(gear(ARMOR[idx], PROT[idx], false));
-                eq.setBoots(gear(ARMOR[idx], PROT[idx], false));
+                eq.setHelmet(gear(ARMOR[idx][0], PROT[idx], false));
+                eq.setChestplate(gear(ARMOR[idx][1], PROT[idx], false));
+                eq.setLeggings(gear(ARMOR[idx][2], PROT[idx], false));
+                eq.setBoots(gear(ARMOR[idx][3], PROT[idx], false));
             }
             b.mobId = pz.getUniqueId();
             living = pz;
