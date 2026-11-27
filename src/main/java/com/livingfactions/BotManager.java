@@ -36,36 +36,25 @@ public class BotManager implements Listener {
             {Material.DIAMOND_HELMET, Material.DIAMOND_CHESTPLATE, Material.DIAMOND_LEGGINGS, Material.DIAMOND_BOOTS},
             {Material.NETHERITE_HELMET, Material.NETHERITE_CHESTPLATE, Material.NETHERITE_LEGGINGS, Material.NETHERITE_BOOTS}
     };
-    private static final Material[] WEAPON = {
-            Material.STONE_SWORD, Material.IRON_SWORD, Material.DIAMOND_SWORD, Material.NETHERITE_SWORD};
-    private static final Material[] OFFHAND = {
-            Material.AIR, Material.SHIELD, Material.TOTEM_OF_UNDYING, Material.TOTEM_OF_UNDYING};
+    private static final Material[] WEAPON = {Material.STONE_SWORD, Material.IRON_SWORD, Material.DIAMOND_SWORD, Material.NETHERITE_SWORD};
+    private static final Material[] OFFHAND = {Material.AIR, Material.SHIELD, Material.TOTEM_OF_UNDYING, Material.TOTEM_OF_UNDYING};
     private static final int[] PROT = {0, 1, 2, 4};
     private static final int[] SHARP = {0, 1, 3, 5};
     private static final double[] HEALTH = {20, 26, 34, 44};
     private static final double[] DAMAGE = {5.0, 7.5, 10.5, 14.0};
     private static final int[] COUNT = {4, 7, 12, 16};
     private static final String[] COLOR = {"§7", "§a", "§6", "§d"};
-
-    private static final String[] NAMES = {"Aldric", "Bryn", "Cassian", "Dara", "Edric", "Fenna",
-            "Garrick", "Hale", "Isolde", "Jorund", "Kestrel", "Lyra", "Marek", "Nyx", "Orin", "Soren", "Talia", "Vane"};
+    private static final String[] NAMES = {"Aldric", "Bryn", "Cassian", "Dara", "Edric", "Fenna", "Garrick", "Hale", "Isolde", "Jorund", "Kestrel", "Lyra", "Marek", "Nyx", "Orin", "Soren"};
     private static final String[] SKINS = {"Notch", "jeb_", "Dinnerbone", "Technoblade", "Dream", "Illumina1337", "Fruitberries"};
     private static final Random RNG = new Random();
-
     private static final class BotData {
-        final String faction;
-        final String name;
-        final String skin;
-        final boolean boss;
-        final boolean defender;
+        final String faction, name, skin;
+        final boolean boss, defender;
         int npcId = -1;
-        UUID mobId;
-        UUID challenger;
+        UUID mobId, challenger;
         WealthTier tier;
         boolean spawned;
-        long respawnAt;
-        long nextWanderAt;
-        long nextSwingAt;
+        long respawnAt, nextWanderAt, nextSwingAt;
 
         BotData(String faction, String name, String skin, boolean boss, boolean defender) {
             this.faction = faction;
@@ -106,7 +95,8 @@ public class BotManager implements Listener {
         bosses.clear();
         if (hook != null) hook.shutdown();
     }
-        public void aggroFaction(Faction f, Player target, long durationMs) {
+
+    public void aggroFaction(Faction f, Player target, long durationMs) {
         if (f == null || target == null) return;
         factionGrudges.computeIfAbsent(f.name.toLowerCase(Locale.ROOT), k -> new HashMap<>())
                 .put(target.getUniqueId(), System.currentTimeMillis() + durationMs);
@@ -116,10 +106,7 @@ public class BotManager implements Listener {
         Map<UUID, Long> map = factionGrudges.get(f.name.toLowerCase(Locale.ROOT));
         if (map == null) return false;
         Long until = map.get(playerId);
-        if (until == null || System.currentTimeMillis() > until) {
-            map.remove(playerId);
-            return false;
-        }
+        if (until == null || System.currentTimeMillis() > until) { map.remove(playerId); return false; }
         return true;
     }
 
@@ -128,14 +115,10 @@ public class BotManager implements Listener {
         Faction f = getBotFaction(e.getEntity());
         if (f == null) f = getBossFaction(e.getEntity());
         if (f == null) return;
-
         Player attacker = null;
         if (e.getDamager() instanceof Player p) attacker = p;
         else if (e.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) attacker = p;
-
-        if (attacker != null) {
-            aggroFaction(f, attacker, 90_000L);
-        }
+        if (attacker != null) aggroFaction(f, attacker, 90_000L);
     }
 
     @EventHandler
@@ -144,14 +127,66 @@ public class BotManager implements Listener {
         Player p = e.getPlayer();
         Location loc = e.getClickedBlock().getLocation();
         for (Faction f : fm.all()) {
-            if (f.home() != null && f.home().getWorld().equals(loc.getWorld()) && f.home().distanceSquared(loc) (bots)) {
+            if (f.home() != null && f.home().getWorld().equals(loc.getWorld()) && f.home().distanceSquared(loc) <= 400) {
+                if (fm.getPlayerFaction(p.getUniqueId()) != f) {
+                    aggroFaction(f, p, 120_000L);
+                    p.sendMessage(Component.text("🚨 ALARM! " + f.name + " defenders spotted you looting their keep!", NamedTextColor.RED));
+                }
+            }
+        }
+    }
+        public LivingEntity spawnBoss(Faction f, Location loc, Player challenger) {
+        removeBoss(f);
+        BotData b = new BotData(f.name.toLowerCase(Locale.ROOT), f.leaderName, f.skin, true, true);
+        b.challenger = challenger.getUniqueId();
+        LivingEntity e = spawnEntity(b, loc);
+        if (e == null) { destroy(b); return null; }
+        b.spawned = true;
+        bosses.put(b.faction, b);
+        engageEnemy(b, e, challenger);
+        return e;
+    }
+
+    public void removeBoss(Faction f) {
+        BotData b = bosses.remove(f.name.toLowerCase(Locale.ROOT));
+        if (b != null) destroy(b);
+    }
+
+    public boolean isBoss(Entity e) { return getBossFaction(e) != null; }
+    public boolean isBot(Entity e) { return getBotFaction(e) != null; }
+
+    public Faction getBossFaction(Entity e) {
+        for (BotData b : bosses.values()) {
+            LivingEntity x = entity(b);
+            if (x != null && x.getUniqueId().equals(e.getUniqueId())) return fm.get(b.faction);
+        }
+        return null;
+    }
+
+    public Faction getBotFaction(Entity e) {
+        for (BotData b : bots) {
+            LivingEntity x = entity(b);
+            if (x != null && x.getUniqueId().equals(e.getUniqueId())) return fm.get(b.faction);
+        }
+        return null;
+    }
+
+    public int countBots(Faction f) {
+        String key = f.name.toLowerCase(Locale.ROOT);
+        int n = 0;
+        for (BotData b : bots) if (b.spawned && b.faction.equals(key)) n++;
+        return n;
+    }
+
+    private void tick() {
+        long now = System.currentTimeMillis();
+        if (ticks++ % 20 == 0) ensureRoster();
+
+        for (BotData b : new ArrayList<>(bots)) {
             Faction f = fm.get(b.faction);
             if (f == null || f.home() == null) continue;
-
-            boolean playerNear = isAnyPlayerNear(f.home(), 140.0);
             LivingEntity e = entity(b);
-
-            if (!playerNear) {
+            if (!isAnyPlayerNear(f.home(), 140.0)) {
                 if (b.spawned) { destroy(b); b.spawned = false; }
                 continue;
             }
@@ -161,48 +196,37 @@ public class BotManager implements Listener {
                 b.respawnAt = now + 45_000L;
             }
             if (!b.spawned && now >= b.respawnAt) {
-                Location sLoc = randomPointNear(f.home(), b.defender ? 8 : 35);
-                e = spawnEntity(b, sLoc);
+                e = spawnEntity(b, randomPointNear(f.home(), b.defender ? 8 : 35));
                 if (e != null) b.spawned = true;
             }
             if (!b.spawned || e == null) continue;
 
             LivingEntity enemy = findEnemy(f, e);
-            if (enemy != null) {
-                engageEnemy(b, e, enemy);
-            } else if (now >= b.nextWanderAt) {
+            if (enemy != null) engageEnemy(b, e, enemy);
+            else if (now >= b.nextWanderAt) {
                 b.nextWanderAt = now + 4000L + RNG.nextInt(5000);
-                int radius = b.defender ? 14 : 95;
-                Location dest = randomPointNear(f.home(), radius);
-                moveTo(b, e, dest, false);
+                moveTo(b, e, randomPointNear(f.home(), b.defender ? 14 : 95), false);
             }
         }
 
         for (BotData b : new ArrayList<>(bosses.values())) {
             LivingEntity e = entity(b);
             Player c = b.challenger == null ? null : Bukkit.getPlayer(b.challenger);
-            if (e != null && !e.isDead() && c != null && c.isOnline()) {
-                engageEnemy(b, e, c);
-            }
+            if (e != null && !e.isDead() && c != null && c.isOnline()) engageEnemy(b, e, c);
         }
-        }
-            private boolean isAnyPlayerNear(Location center, double range) {
+    }
+        private boolean isAnyPlayerNear(Location center, double range) {
         if (center == null || center.getWorld() == null) return false;
         double r2 = range * range;
-        for (Player p : center.getWorld().getPlayers()) {
-            if (p.getLocation().distanceSquared(center) <= r2) return true;
-        }
+        for (Player p : center.getWorld().getPlayers()) if (p.getLocation().distanceSquared(center) <= r2) return true;
         return false;
     }
 
     private Location randomPointNear(Location center, int radius) {
         World w = center.getWorld();
-        int dx = RNG.nextInt(radius * 2 + 1) - radius;
-        int dz = RNG.nextInt(radius * 2 + 1) - radius;
-        int x = center.getBlockX() + dx;
-        int z = center.getBlockZ() + dz;
-        int y = w.getHighestBlockYAt(x, z) + 1;
-        return new Location(w, x + 0.5, y, z + 0.5);
+        int x = center.getBlockX() + RNG.nextInt(radius * 2 + 1) - radius;
+        int z = center.getBlockZ() + RNG.nextInt(radius * 2 + 1) - radius;
+        return new Location(w, x + 0.5, w.getHighestBlockYAt(x, z) + 1, z + 0.5);
     }
 
     private LivingEntity findEnemy(Faction myFac, LivingEntity self) {
@@ -213,8 +237,7 @@ public class BotManager implements Listener {
             if (target instanceof Player p) {
                 if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
                 Faction pf = fm.getPlayerFaction(p.getUniqueId());
-                boolean hostile = (pf != null && fm.isAtWar(myFac, pf)) || hasGrudge(myFac, p.getUniqueId());
-                if (hostile) {
+                if ((pf != null && fm.isAtWar(myFac, pf)) || hasGrudge(myFac, p.getUniqueId())) {
                     double d = p.getLocation().distance(self.getLocation());
                     if (d < bestDist) { bestDist = d; best = p; }
                 }
@@ -234,13 +257,10 @@ public class BotManager implements Listener {
         if (hook != null && b.npcId != -1) {
             NPC npc = hook.reg.getById(b.npcId);
             if (npc != null && npc.isSpawned()) npc.getNavigator().setTarget(target, true);
-        } else if (self instanceof Mob mob) {
-            mob.setTarget(target);
-        }
+        } else if (self instanceof Mob mob) mob.setTarget(target);
 
-        double dist = self.getLocation().distance(target.getLocation());
         long now = System.currentTimeMillis();
-        if (dist <= 3.3 && now >= b.nextSwingAt) {
+        if (self.getLocation().distance(target.getLocation()) <= 3.3 && now >= b.nextSwingAt) {
             b.nextSwingAt = now + 850L;
             self.swingMainHand();
             double dmg = DAMAGE[b.tier != null ? b.tier.ordinal() : 0] * (b.boss ? 1.5 : 1.0);
@@ -268,10 +288,8 @@ public class BotManager implements Listener {
             int targetCount = COUNT[f.tier().ordinal()];
             long existing = bots.stream().filter(b -> b.faction.equals(key)).count();
             for (long i = existing; i < targetCount; i++) {
-                String name = NAMES[RNG.nextInt(NAMES.length)] + "_" + (10 + RNG.nextInt(89));
-                String skin = SKINS[RNG.nextInt(SKINS.length)];
-                boolean isDefender = (i % 2 == 0);
-                bots.add(new BotData(key, name, skin, false, isDefender));
+                bots.add(new BotData(key, NAMES[RNG.nextInt(NAMES.length)] + "_" + (10 + RNG.nextInt(89)),
+                        SKINS[RNG.nextInt(SKINS.length)], false, (i % 2 == 0)));
             }
         }
     }
@@ -295,10 +313,10 @@ public class BotManager implements Listener {
                 Equipment eq = npc.getOrAddTrait(Equipment.class);
                 int idx = t.ordinal();
                 eq.set(Equipment.EquipmentSlot.HAND, gear(WEAPON[idx], SHARP[idx], true));
-                eq.set(Equipment.EquipmentSlot.HELMET, gear(ARMOR[idx][0], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.CHESTPLATE, gear(ARMOR[idx][1], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.LEGGINGS, gear(ARMOR[idx][2], PROT[idx], false));
-                eq.set(Equipment.EquipmentSlot.BOOTS, gear(ARMOR[idx][3], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.HELMET, gear(ARMOR[idx], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.CHESTPLATE, gear(ARMOR[idx], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.LEGGINGS, gear(ARMOR[idx], PROT[idx], false));
+                eq.set(Equipment.EquipmentSlot.BOOTS, gear(ARMOR[idx], PROT[idx], false));
                 if (OFFHAND[idx] != Material.AIR) eq.set(Equipment.EquipmentSlot.OFF_HAND, new ItemStack(OFFHAND[idx]));
             }
         }
@@ -312,10 +330,10 @@ public class BotManager implements Listener {
             int idx = t.ordinal();
             if (eq != null) {
                 eq.setItemInMainHand(gear(WEAPON[idx], SHARP[idx], true));
-                eq.setHelmet(gear(ARMOR[idx][0], PROT[idx], false));
-                eq.setChestplate(gear(ARMOR[idx][1], PROT[idx], false));
-                eq.setLeggings(gear(ARMOR[idx][2], PROT[idx], false));
-                eq.setBoots(gear(ARMOR[idx][3], PROT[idx], false));
+                eq.setHelmet(gear(ARMOR[idx], PROT[idx], false));
+                eq.setChestplate(gear(ARMOR[idx], PROT[idx], false));
+                eq.setLeggings(gear(ARMOR[idx], PROT[idx], false));
+                eq.setBoots(gear(ARMOR[idx], PROT[idx], false));
             }
             b.mobId = pz.getUniqueId();
             living = pz;
@@ -325,9 +343,7 @@ public class BotManager implements Listener {
         AttributeInstance maxHp = living.getAttribute(Attribute.MAX_HEALTH);
         if (maxHp != null) maxHp.setBaseValue(hp);
         living.setHealth(hp);
-        if (b.boss && living.getAttribute(Attribute.SCALE) != null) {
-            living.getAttribute(Attribute.SCALE).setBaseValue(1.35);
-        }
+        if (b.boss && living.getAttribute(Attribute.SCALE) != null) living.getAttribute(Attribute.SCALE).setBaseValue(1.35);
         return living;
     }
 
@@ -342,10 +358,7 @@ public class BotManager implements Listener {
             NPC npc = hook.reg.getById(b.npcId);
             if (npc != null && npc.isSpawned() && npc.getEntity() instanceof LivingEntity le) return le;
         }
-        if (b.mobId != null) {
-            Entity e = Bukkit.getEntity(b.mobId);
-            if (e instanceof LivingEntity le) return le;
-        }
+        if (b.mobId != null && Bukkit.getEntity(b.mobId) instanceof LivingEntity le) return le;
         return null;
     }
 
