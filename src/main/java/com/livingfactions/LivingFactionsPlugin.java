@@ -6,6 +6,7 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.command.*;
 import org.bukkit.entity.Player;
@@ -57,35 +58,36 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
             sender.sendMessage("Only players can use /lf.");
             return true;
         }
-        if (args.length == 0) {
+        List<String> a = Arrays.asList(args);
+        if (a.isEmpty()) {
             openFactionsGui(p);
             return true;
         }
 
-        String sub = args[0].toLowerCase(Locale.ROOT);
+        String sub = a.get(0).toLowerCase(Locale.ROOT);
         switch (sub) {
             case "create" -> {
-                if (args.length < 2) { p.sendMessage("§cUsage: /lf create <name>"); return true; }
-                String err = fm.create(p, args[1]);
-                p.sendMessage(err != null ? "§c" + err : "§aCreated faction §e" + args[1] + "§a!");
+                if (a.size() < 2) { p.sendMessage("§cUsage: /lf create <name>"); return true; }
+                String err = fm.create(p, a.get(1));
+                p.sendMessage(err != null ? "§c" + err : "§aCreated faction §e" + a.get(1) + "§a!");
             }
             case "join" -> {
-                if (args.length < 2) { p.sendMessage("§cUsage: /lf join <faction>"); return true; }
-                String err = fm.join(p, args[1]);
-                p.sendMessage(err != null ? "§c" + err : "§aJoined §e" + args[1] + "§a!");
+                if (a.size() < 2) { p.sendMessage("§cUsage: /lf join <faction>"); return true; }
+                String err = fm.join(p, a.get(1));
+                p.sendMessage(err != null ? "§c" + err : "§aJoined §e" + a.get(1) + "§a!");
             }
             case "leave" -> {
                 String err = fm.leave(p);
                 p.sendMessage(err != null ? "§c" + err : "§eYou left your faction.");
             }
             case "war" -> {
-                if (args.length < 2) { p.sendMessage("§cUsage: /lf war <faction>"); return true; }
-                String err = wam.declareWar(p, args[1]);
+                if (a.size() < 2) { p.sendMessage("§cUsage: /lf war <faction>"); return true; }
+                String err = wam.declareWar(p, a.get(1));
                 if (err != null) p.sendMessage("§c" + err);
             }
             case "peace" -> {
-                if (args.length < 2) { p.sendMessage("§cUsage: /lf peace <faction>"); return true; }
-                String err = wam.makePeace(p, args[1]);
+                if (a.size() < 2) { p.sendMessage("§cUsage: /lf peace <faction>"); return true; }
+                String err = wam.makePeace(p, a.get(1));
                 if (err != null) p.sendMessage("§c" + err);
             }
             case "coup" -> {
@@ -105,15 +107,32 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                     return true;
                 }
                 f.setHome(p.getLocation());
+                BaseBuilder.buildOrUpgradeBase(f);
                 fm.save();
-                p.sendMessage("§aFaction home updated!");
+                p.sendMessage("§aFaction home updated & base built!");
+            }
+            case "buildbase" -> {
+                Faction f = a.size() > 1 ? fm.get(a.get(1)) : fm.getPlayerFaction(p.getUniqueId());
+                if (f == null) { p.sendMessage("§cFaction not found."); return true; }
+                BaseBuilder.buildOrUpgradeBase(f);
+                p.sendMessage("§aBuilt/upgraded " + f.tier().display + " castle for §e" + f.name + "§a!");
+            }
+            case "tp" -> {
+                if (!p.isOp()) { p.sendMessage("§cAdmin only."); return true; }
+                if (a.size() < 2) { p.sendMessage("§cUsage: /lf tp <faction>"); return true; }
+                Faction f = fm.get(a.get(1));
+                if (f == null || f.home() == null) { p.sendMessage("§cFaction not found."); return true; }
+                Location outside = f.home().clone().add(0, 1, 22);
+                outside.setY(outside.getWorld().getHighestBlockYAt(outside) + 1);
+                p.teleport(outside);
+                p.sendMessage("§aTeleported outside §e" + f.name + "§a's castle!");
             }
             case "music" -> {
                 boolean enabled = wam.toggleMusic(p);
                 p.sendMessage(enabled ? "§aDynamic battle & boss music enabled." : "§eDynamic battle & boss music muted.");
             }
                             case "info" -> {
-                Faction f = args.length > 1 ? fm.get(args[1]) : fm.getPlayerFaction(p.getUniqueId());
+                Faction f = a.size() > 1 ? fm.get(a.get(1)) : fm.getPlayerFaction(p.getUniqueId());
                 if (f == null) { p.sendMessage("§cFaction not found (or you aren't in one)."); return true; }
                 p.sendMessage("§6§l=== " + f.name + " ===");
                 p.sendMessage("§7Tier: §e" + f.tier().display + " §7| Treasury: §a$" + (int) f.treasury);
@@ -127,7 +146,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                 p.sendMessage("§6§lLivingFactions Commands:");
                 p.sendMessage("§e/lf §7- Open Factions GUI | §e/lf create <name> §7| §e/lf join <faction>");
                 p.sendMessage("§e/lf leave §7| §e/lf coup §7| §e/lf war <faction> §7| §e/lf peace <faction>");
-                p.sendMessage("§e/lf claim §7| §e/lf sethome §7| §e/lf info [faction] §7| §e/lf music");
+                p.sendMessage("§e/lf claim §7| §e/lf sethome §7| §e/lf buildbase §7| §e/lf tp <faction> §7| §e/lf music");
             }
         }
         return true;
@@ -135,10 +154,11 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) {
-            return List.of("create", "join", "leave", "war", "peace", "coup", "claim", "sethome", "info", "music");
+        List<String> a = Arrays.asList(args);
+        if (a.size() == 1) {
+            return List.of("create", "join", "leave", "war", "peace", "coup", "claim", "sethome", "buildbase", "tp", "info", "music");
         }
-        if (args.length == 2 && List.of("join", "war", "peace", "info").contains(args[0].toLowerCase(Locale.ROOT))) {
+        if (a.size() == 2 && List.of("join", "war", "peace", "info", "buildbase", "tp").contains(a.get(0).toLowerCase(Locale.ROOT))) {
             List<String> names = new ArrayList<>();
             for (Faction f : fm.all()) names.add(f.name);
             return names;
