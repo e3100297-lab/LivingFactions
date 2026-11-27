@@ -15,7 +15,6 @@ import java.io.IOException;
 import java.util.*;
 import java.util.regex.Pattern;
 
-/** Owns all faction data: creation, membership, wealth, wars, claims and factions.yml persistence. */
 public class FactionManager {
 
     public enum WealthTier {
@@ -47,12 +46,12 @@ public class FactionManager {
         public final String name;
         public final boolean bot;
         public double treasury;
-        public UUID leaderId;          // null while an AI boss leads the faction
-        public String leaderName;      // display name of the current leader (player or AI boss)
-        public String skin;            // skin name used for bot members
+        public UUID leaderId;
+        public String leaderName;
+        public String skin;
         public final Set<UUID> members = new LinkedHashSet<>();
-        public final Set<String> wars = new LinkedHashSet<>();   // lowercase names of enemy factions
-        public final Set<String> claims = new LinkedHashSet<>(); // "world:chunkX:chunkZ"
+        public final Set<String> wars = new LinkedHashSet<>();
+        public final Set<String> claims = new LinkedHashSet<>();
         public String world;
         public double hx, hy, hz;
 
@@ -61,13 +60,8 @@ public class FactionManager {
             this.bot = bot;
         }
 
-        public WealthTier tier() {
-            return WealthTier.of(treasury);
-        }
-
-        public boolean isPlayerLed() {
-            return leaderId != null;
-        }
+        public WealthTier tier() { return WealthTier.of(treasury); }
+        public boolean isPlayerLed() { return leaderId != null; }
 
         public Location home() {
             World w = world == null ? null : Bukkit.getWorld(world);
@@ -84,11 +78,14 @@ public class FactionManager {
 
     private static final Pattern NAME_PATTERN = Pattern.compile("[A-Za-z0-9_]{3,16}");
     private static final String[][] STARTERS = {
-            {"IronLegion", "Commander_Voss", "1200"},
-            {"AshenWardens", "Warden_Kael", "400"},
-            {"VerdantPact", "Elder_Sylva", "6500"},
-            {"CrimsonHollow", "Bloodhand_Rook", "2500"},
-            {"GildedSyndicate", "Magnate_Aurelius", "22000"}
+            {"IronLegion", "Commander_Voss", "1400"},
+            {"AshenWardens", "Warden_Kael", "450"},
+            {"VerdantPact", "Elder_Sylva", "6800"},
+            {"CrimsonHollow", "Bloodhand_Rook", "2600"},
+            {"GildedSyndicate", "Magnate_Aurelius", "23000"},
+            {"StormVanguard", "Marshal_Thorne", "7200"},
+            {"ObsidianOrder", "High_Inquisitor", "25000"},
+            {"FrostborneClan", "Jarl_Bjorn", "1600"}
     };
 
     private final JavaPlugin plugin;
@@ -102,11 +99,12 @@ public class FactionManager {
         this.file = new File(plugin.getDataFolder(), "factions.yml");
     }
 
-    // ---------------------------------------------------------------- lifecycle
-
     public void start() {
         load();
         if (factions.isEmpty()) seedStarterFactions();
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            for (Faction f : factions.values()) BaseBuilder.buildOrUpgradeBase(f);
+        }, 60L);
         incomeTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickIncome, 1200L, 1200L);
     }
 
@@ -117,35 +115,24 @@ public class FactionManager {
 
     private void tickIncome() {
         for (Faction f : factions.values()) {
+            WealthTier before = f.tier();
             double gain = f.tier().income + f.members.size() * 5.0;
-            if (f.bot) gain += new Random().nextInt(20);
+            if (f.bot) gain += new Random().nextInt(25);
             f.treasury += gain;
+            if (f.tier() != before) BaseBuilder.buildOrUpgradeBase(f);
         }
         save();
     }
 
-    // ---------------------------------------------------------------- queries
-
-    public Collection<Faction> all() {
-        return Collections.unmodifiableCollection(factions.values());
-    }
-
-    public Faction get(String name) {
-        return name == null ? null : factions.get(name.toLowerCase(Locale.ROOT));
-    }
-
+    public Collection<Faction> all() { return Collections.unmodifiableCollection(factions.values()); }
+    public Faction get(String name) { return name == null ? null : factions.get(name.toLowerCase(Locale.ROOT)); }
     public Faction getPlayerFaction(UUID id) {
         String key = playerIndex.get(id);
         return key == null ? null : factions.get(key);
     }
-
     public boolean isAtWar(Faction a, Faction b) {
         return a != null && b != null && a.wars.contains(b.name.toLowerCase(Locale.ROOT));
     }
-
-    // ---------------------------------------------------------------- membership
-
-    /** @return null on success, otherwise an error message. */
     public String create(Player p, String name) {
         if (!NAME_PATTERN.matcher(name).matches()) return "Names must be 3-16 letters, numbers or underscores.";
         if (get(name) != null) return "A faction with that name already exists.";
@@ -159,6 +146,7 @@ public class FactionManager {
         f.setHome(p.getLocation());
         factions.put(name.toLowerCase(Locale.ROOT), f);
         playerIndex.put(p.getUniqueId(), name.toLowerCase(Locale.ROOT));
+        BaseBuilder.buildOrUpgradeBase(f);
         save();
         return null;
     }
@@ -192,7 +180,7 @@ public class FactionManager {
             String n = Bukkit.getOfflinePlayer(next).getName();
             f.leaderName = n == null ? "Unknown" : n;
         } else if (f.bot) {
-            f.leaderId = null; // AI faction reverts to its boss
+            f.leaderId = null;
             f.leaderName = defaultBossName(f.name);
         } else {
             disband(f);
@@ -207,7 +195,6 @@ public class FactionManager {
         save();
     }
 
-    /** Makes the player leader of the faction (used after a successful coup). */
     public void setLeader(Faction f, Player p) {
         Faction current = getPlayerFaction(p.getUniqueId());
         if (current != null && current != f) removeMember(current, p.getUniqueId());
@@ -223,13 +210,8 @@ public class FactionManager {
         return "Boss_" + factionName;
     }
 
-    // ---------------------------------------------------------------- wealth, war, claims
+    public void addWealth(Faction f, double amount) { f.treasury = Math.max(0, f.treasury + amount); }
 
-    public void addWealth(Faction f, double amount) {
-        f.treasury = Math.max(0, f.treasury + amount);
-    }
-
-    /** Moves a fraction (0-1) of the loser's treasury to the winner. @return the amount transferred. */
     public double lootTreasury(Faction winner, Faction loser, double fraction) {
         double amount = Math.floor(loser.treasury * Math.max(0, Math.min(1, fraction)));
         loser.treasury -= amount;
@@ -270,15 +252,13 @@ public class FactionManager {
         return null;
     }
 
-    // ---------------------------------------------------------------- starter AI factions
-
     private void seedStarterFactions() {
         World w = Bukkit.getWorlds().get(0);
         Location spawn = w.getSpawnLocation();
         Random rnd = new Random();
         for (int i = 0; i < STARTERS.length; i++) {
-            double angle = (2 * Math.PI / STARTERS.length) * i + rnd.nextDouble() * 0.5;
-            double dist = 600 + rnd.nextInt(1200);
+            double angle = (2 * Math.PI / STARTERS.length) * i + rnd.nextDouble() * 0.4;
+            double dist = 350 + rnd.nextInt(700);
             int x = (int) (spawn.getX() + Math.cos(angle) * dist);
             int z = (int) (spawn.getZ() + Math.sin(angle) * dist);
             int y = w.getHighestBlockYAt(x, z) + 1;
@@ -294,10 +274,7 @@ public class FactionManager {
             factions.put(f.name.toLowerCase(Locale.ROOT), f);
         }
         save();
-        plugin.getLogger().info("Seeded " + STARTERS.length + " starter AI factions.");
     }
-
-    // ---------------------------------------------------------------- persistence
 
     public void save() {
         YamlConfiguration yml = new YamlConfiguration();
@@ -340,11 +317,7 @@ public class FactionManager {
             f.treasury = s.getDouble("treasury");
             String leader = s.getString("leader-id");
             if (leader != null) {
-                try {
-                    f.leaderId = UUID.fromString(leader);
-                } catch (IllegalArgumentException ignored) {
-                    f.leaderId = null;
-                }
+                try { f.leaderId = UUID.fromString(leader); } catch (IllegalArgumentException ignored) { f.leaderId = null; }
             }
             f.leaderName = s.getString("leader-name", defaultBossName(name));
             f.skin = s.getString("skin", f.leaderName);
@@ -353,9 +326,7 @@ public class FactionManager {
                     UUID u = UUID.fromString(id);
                     f.members.add(u);
                     playerIndex.put(u, name.toLowerCase(Locale.ROOT));
-                } catch (IllegalArgumentException ignored) {
-                    // skip corrupt UUID entries
-                }
+                } catch (IllegalArgumentException ignored) {}
             }
             f.wars.addAll(s.getStringList("wars"));
             f.claims.addAll(s.getStringList("claims"));
@@ -365,6 +336,5 @@ public class FactionManager {
             f.hz = s.getDouble("home.z");
             factions.put(name.toLowerCase(Locale.ROOT), f);
         }
-        plugin.getLogger().info("Loaded " + factions.size() + " factions.");
     }
 }
