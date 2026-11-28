@@ -703,7 +703,7 @@ public class BotManager implements Listener {
     public void onDeath(EntityDeathEvent e) {
         BotEntry b = entityLookup.remove(e.getEntity().getUniqueId());
         if (b != null && b.citizensNpc != null) {
-            Bukkit.getScheduler().runTaskLater(plugin, b.citizensNpc::destroy, 20L);
+            Bukkit.getScheduler().runTaskLater(plugin, () -> b.citizensNpc.destroy(), 20L);
         }
     }
 }
