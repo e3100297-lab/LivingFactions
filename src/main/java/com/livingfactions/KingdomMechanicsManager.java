@@ -141,7 +141,7 @@ public class KingdomMechanicsManager implements Listener {
     private boolean isSpottedByGuard(Faction owner, Location loc) {
         if (bm == null) return false;
         for (Entity e : loc.getWorld().getNearbyEntities(loc, 6.0, 4.0, 6.0)) {
-            if (e instanceof LivingEntity le && bm.getBotFaction(le) == owner) {
+            if (e instanceof LivingEntity le && bm.getBotFaction(le) == owner && bm.isGuardBot(le)) {
                 return true;
             }
         }
