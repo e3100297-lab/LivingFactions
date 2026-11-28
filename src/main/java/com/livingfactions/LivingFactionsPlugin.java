@@ -26,17 +26,21 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
     private FactionManager fm;
     private BotManager bm;
     private WarAndAudioManager wam;
+    private KingdomNpcUI npcUI;
     private FactionDialogUI dialogUI;
 
     @Override
     public void onEnable() {
+        BaseBuilder.init(this);
         fm = new FactionManager(this);
         fm.start();
         bm = new BotManager(this, fm);
+        npcUI = new KingdomNpcUI(fm);
+        bm.setNpcUI(npcUI);
         bm.start();
         wam = new WarAndAudioManager(this, fm, bm);
         wam.start();
-        dialogUI = new FactionDialogUI(this, fm, bm, wam);
+        dialogUI = new FactionDialogUI(this, fm, bm, wam, npcUI);
 
         PluginCommand cmd = getCommand("lf");
         if (cmd != null) {
@@ -71,6 +75,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
         switch (sub) {
             case "gui" -> openChestGui(p);
             case "dialog" -> dialogUI.openMainMenu(p);
+            case "kit" -> npcUI.giveStarterKit(p);
             case "create" -> {
                 if (a.size() < 2) { p.sendMessage("§cUsage: /lf create <name>"); return true; }
                 String err = fm.create(p, a.get(1));
@@ -149,8 +154,8 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
             }
             default -> {
                 p.sendMessage("§6§lLivingFactions Commands:");
-                p.sendMessage("§e/lf §7- Open Factions Journal | §e/lf gui §7- Classic Chest Menu");
-                p.sendMessage("§e/lf create <name> §7| §e/lf join <faction> §7| §e/lf leave §7| §e/lf coup");
+                p.sendMessage("§e/lf §7- Open Factions Journal | §e/lf kit §7- Starter PvP & Food Kit | §e/lf gui §7- Chest Menu");
+                p.sendMessage("§e/lf create <name> §7| §e/lf join <faction> §7| §e/lf leave §e| §e/lf coup");
                 p.sendMessage("§e/lf war <faction> §7| §e/lf peace <faction> §7| §e/lf claim §7| §e/lf sethome");
                 p.sendMessage("§e/lf buildbase §7| §e/lf tp <faction> §7| §e/lf music");
             }
@@ -162,7 +167,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> a = Arrays.asList(args);
         if (a.size() == 1) {
-            return List.of("create", "join", "leave", "war", "peace", "coup", "claim", "sethome", "buildbase", "tp", "info", "music", "gui", "dialog");
+            return List.of("create", "join", "leave", "war", "peace", "coup", "claim", "sethome", "buildbase", "tp", "info", "music", "kit", "gui", "dialog");
         }
         if (a.size() == 2 && List.of("join", "war", "peace", "info", "buildbase", "tp").contains(a.get(0).toLowerCase(Locale.ROOT))) {
             List<String> names = new ArrayList<>();
