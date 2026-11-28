@@ -1,6 +1,12 @@
 package com.livingfactions;
 
+import com.livingfactions.BotManager.SquadOrder;
 import com.livingfactions.FactionManager.Faction;
+import com.livingfactions.FactionManager.FactionRole;
+import com.livingfactions.FactionManager.QuestProgress;
+import com.livingfactions.FactionManager.QuestType;
+import com.livingfactions.KingdomMechanicsManager.TradeGood;
+import com.livingfactions.KingdomMechanicsManager.TradeOffer;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.registry.data.dialog.ActionButton;
 import io.papermc.paper.registry.data.dialog.DialogBase;
@@ -15,13 +21,12 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
+import java.util.*;
 import java.util.function.Consumer;
 
 public class FactionDialogUI {
@@ -31,13 +36,16 @@ public class FactionDialogUI {
     private final BotManager bm;
     private final WarAndAudioManager wam;
     private final KingdomNpcUI npcUI;
+    private final KingdomMechanicsManager kmm;
 
-    public FactionDialogUI(LivingFactionsPlugin plugin, FactionManager fm, BotManager bm, WarAndAudioManager wam, KingdomNpcUI npcUI) {
+    public FactionDialogUI(LivingFactionsPlugin plugin, FactionManager fm, BotManager bm,
+                           WarAndAudioManager wam, KingdomNpcUI npcUI, KingdomMechanicsManager kmm) {
         this.plugin = plugin;
         this.fm = fm;
         this.bm = bm;
         this.wam = wam;
         this.npcUI = npcUI;
+        this.kmm = kmm;
     }
 
     public static boolean isBedrock(Player p) {
@@ -45,19 +53,14 @@ public class FactionDialogUI {
     }
 
     private ClickCallback.Options once() {
-        return ClickCallback.Options.builder()
-                .uses(1)
-                .lifetime(Duration.ofMinutes(5))
-                .build();
+        return ClickCallback.Options.builder().uses(1).lifetime(Duration.ofMinutes(5)).build();
     }
 
     private DialogAction run(Player p, Consumer<Player> action) {
         UUID id = p.getUniqueId();
         return DialogAction.customClick((view, audience) -> {
             Player player = Bukkit.getPlayer(id);
-            if (player != null && player.isOnline()) {
-                action.accept(player);
-            }
+            if (player != null && player.isOnline()) action.accept(player);
         }, once());
     }
 
@@ -72,11 +75,14 @@ public class FactionDialogUI {
         return new ItemStack(mat);
     }
 
-    // ---------------------------------------------------------------- Main Hub
+    // =========================================================================
+    // MAIN FACTION JOURNAL
+    // =========================================================================
 
     public void openMainMenu(Player p) {
         Faction mine = fm.getPlayerFaction(p.getUniqueId());
         boolean musicOn = !wam.isMuted(p);
+        QuestProgress qp = fm.getOrAssignQuest(p.getUniqueId());
 
         List<DialogBody> body = new ArrayList<>();
         body.add(DialogBody.item(iconFor(mine), null, true, true, 16, 16));
@@ -85,23 +91,30 @@ public class FactionDialogUI {
             body.add(DialogBody.plainMessage(
                     Component.text("Status: ", NamedTextColor.GRAY)
                             .append(Component.text("Wanderer (No Faction)\n", NamedTextColor.YELLOW, TextDecoration.BOLD))
-                            .append(Component.text("Browse existing AI/player factions to join, or found your own empire!\n", NamedTextColor.GRAY))
+                            .append(Component.text("Quest Lv." + qp.level + ": ", NamedTextColor.AQUA))
+                            .append(Component.text(qp.type.title + " (" + qp.progress + "/" + qp.target + ")\n", NamedTextColor.WHITE))
                             .append(Component.text("Battle Music: ", NamedTextColor.GRAY))
                             .append(Component.text(musicOn ? "ON" : "MUTED", musicOn ? NamedTextColor.GREEN : NamedTextColor.RED))
             ));
         } else {
+            FactionRole role = mine.getRole(p.getUniqueId());
             String warsText = mine.wars.isEmpty() ? "Peaceful" : String.join(", ", mine.wars);
+            String allyText = mine.allies.isEmpty() ? "None" : String.join(", ", mine.allies);
             body.add(DialogBody.plainMessage(
                     Component.text(mine.name + " [" + mine.tier().display + "]\n", mine.tier().color, TextDecoration.BOLD)
-                            .append(Component.text("Leader: ", NamedTextColor.GRAY))
-                            .append(Component.text(mine.leaderName + (mine.isPlayerLed() ? " (Player)\n" : " (AI Boss)\n"), NamedTextColor.WHITE))
+                            .append(Component.text("Your Rank: ", NamedTextColor.GRAY))
+                            .append(Component.text(role.display + "\n", role.color, TextDecoration.BOLD))
                             .append(Component.text("Treasury: ", NamedTextColor.GRAY))
                             .append(Component.text("$" + (int) mine.treasury, NamedTextColor.GREEN))
                             .append(Component.text("  |  Bots: ", NamedTextColor.GRAY))
-                            .append(Component.text(bm.countBots(mine) + "\n", NamedTextColor.AQUA))
+                            .append(Component.text(bm.countBots(mine) + " (+" + mine.bonusCitizens + " Conq)\n", NamedTextColor.AQUA))
+                            .append(Component.text("Allies: ", NamedTextColor.GRAY))
+                            .append(Component.text(allyText + "\n", NamedTextColor.AQUA))
                             .append(Component.text("Wars: ", NamedTextColor.GRAY))
                             .append(Component.text(warsText + "\n", mine.wars.isEmpty() ? NamedTextColor.GREEN : NamedTextColor.RED))
-                            .append(Component.text("Battle Music: ", NamedTextColor.GRAY))
+                            .append(Component.text("Quest Lv." + qp.level + ": ", NamedTextColor.GOLD))
+                            .append(Component.text(qp.type.title + " (" + qp.progress + "/" + qp.target + ")\n", NamedTextColor.WHITE))
+                            .append(Component.text("Music: ", NamedTextColor.GRAY))
                             .append(Component.text(musicOn ? "ON" : "MUTED", musicOn ? NamedTextColor.GREEN : NamedTextColor.RED))
             ));
         }
@@ -109,48 +122,48 @@ public class FactionDialogUI {
         List<ActionButton> actions = new ArrayList<>();
         actions.add(ActionButton.create(
                 Component.text("Browse Factions (" + fm.all().size() + ")", NamedTextColor.GOLD, TextDecoration.BOLD),
-                Component.text("Inspect all factions, join, declare war, or make peace."),
+                Component.text("View kingdoms, wars, alliances, trades & missions."),
                 160,
                 run(p, this::openFactionList)
+        ));
+        actions.add(ActionButton.create(
+                Component.text("Quests & Rank-Up (Lv." + qp.level + ")", NamedTextColor.YELLOW, TextDecoration.BOLD),
+                Component.text("Complete scaling quests to rank up from Recruit -> General!"),
+                160,
+                run(p, this::openQuestDialog)
         ));
 
         if (mine == null) {
             actions.add(ActionButton.create(
                     Component.text("Create Faction", NamedTextColor.GREEN, TextDecoration.BOLD),
-                    Component.text("Found your own faction right where you stand."),
-                    160,
-                    run(p, this::openCreateFactionDialog)
+                    null, 160, run(p, this::openCreateFactionDialog)
             ));
         } else {
             actions.add(ActionButton.create(
-                    Component.text("Manage " + mine.name, NamedTextColor.YELLOW, TextDecoration.BOLD),
-                    Component.text("Claim chunks, set home, build base, start coup, or leave."),
-                    160,
-                    run(p, player -> openFactionDetail(player, mine))
+                    Component.text("Manage " + mine.name, NamedTextColor.GREEN, TextDecoration.BOLD),
+                    null, 160, run(p, player -> openFactionDetail(player, mine))
             ));
-            if (!mine.isPlayerLed()) {
-                actions.add(ActionButton.create(
-                        Component.text("Start Leadership Coup", NamedTextColor.RED, TextDecoration.BOLD),
-                        Component.text("Duel " + mine.leaderName + " 1v1 to take over " + mine.name + "!"),
-                        160,
-                        run(p, player -> player.performCommand("lf coup"))
-                ));
-            }
             actions.add(ActionButton.create(
-                    Component.text("Claim This Chunk", NamedTextColor.AQUA),
-                    Component.text("Claim your current chunk for " + mine.name + "."),
+                    Component.text("Army, Orders & Missions", NamedTextColor.RED, TextDecoration.BOLD),
+                    Component.text("Command squads or launch General+ Assault & Stealth Missions."),
                     160,
-                    run(p, player -> {
-                        player.performCommand("lf claim");
-                        openMainMenu(player);
-                    })
+                    run(p, this::openArmyAndMissionsDialog)
+            ));
+            actions.add(ActionButton.create(
+                    Component.text("Faction Roster & Ranks", NamedTextColor.AQUA),
+                    null, 160, run(p, this::openRosterDialog)
+            ));
+            actions.add(ActionButton.create(
+                    Component.text("Inter-Faction Trade Board", NamedTextColor.GOLD),
+                    Component.text("View incoming trade offers or trade with other kingdoms."),
+                    160,
+                    run(p, this::openTradeBoard)
             ));
             Integer ownedPlot = mine.getOwnedPlot(p.getUniqueId());
             if (ownedPlot != null) {
                 actions.add(ActionButton.create(
-                        Component.text("Teleport to My House (Plot #" + (ownedPlot + 1) + ")", NamedTextColor.GREEN),
-                        null,
-                        160,
+                        Component.text("TP to My House (Plot #" + (ownedPlot + 1) + ")", NamedTextColor.GREEN),
+                        null, 160,
                         run(p, player -> {
                             Location loc = BaseBuilder.getPlotCenter(mine, ownedPlot);
                             if (loc != null) player.teleport(loc.clone().add(0, 0.5, 4));
@@ -161,108 +174,76 @@ public class FactionDialogUI {
 
         actions.add(ActionButton.create(
                 Component.text("Claim PvP & Food Kit", NamedTextColor.AQUA, TextDecoration.BOLD),
-                Component.text("Gives armor, weapons, and food scaled to your faction's wealth tier!"),
-                160,
-                run(p, npcUI::giveStarterKit)
+                null, 160, run(p, npcUI::giveStarterKit)
         ));
-
         actions.add(ActionButton.create(
                 Component.text("Music & Audio Test", NamedTextColor.LIGHT_PURPLE),
-                Component.text("Toggle combat music or preview War & Boss themes."),
-                160,
-                run(p, this::openAudioDialog)
+                null, 160, run(p, this::openAudioDialog)
         ));
-
         actions.add(ActionButton.create(
                 Component.text("Classic Chest Menu", NamedTextColor.GRAY),
-                Component.text("Switch to the 36-slot Bedrock-style chest GUI."),
-                160,
-                run(p, plugin::openChestGui)
+                null, 160, run(p, plugin::openChestGui)
         ));
 
-        ActionButton close = ActionButton.create(
-                Component.text("Close", NamedTextColor.WHITE),
-                null,
-                140,
-                null
-        );
-
+        ActionButton close = ActionButton.create(Component.text("Close", NamedTextColor.WHITE), null, 140, null);
         Dialog dialog = Dialog.create(b -> b.empty()
-                .base(DialogBase.builder(Component.text("Living Factions — Journal", NamedTextColor.GOLD, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
+                .base(DialogBase.builder(Component.text("Living Factions — Dynasty Journal", NamedTextColor.GOLD, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false)
                         .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(body)
-                        .build())
+                        .body(body).build())
                 .type(DialogType.multiAction(actions, close, 2)));
-
         p.showDialog(dialog);
     }
 
-    // ---------------------------------------------------------------- Faction Directory
+    // =========================================================================
+    // FACTION DIRECTORY & DOSSIER
+    // =========================================================================
 
     public void openFactionList(Player p) {
         Faction mine = fm.getPlayerFaction(p.getUniqueId());
         List<ActionButton> buttons = new ArrayList<>();
 
         for (Faction f : fm.all()) {
-            String badge;
-            NamedTextColor badgeColor;
-            if (f == mine) {
-                badge = "[YOURS] ";
-                badgeColor = NamedTextColor.GREEN;
-            } else if (mine != null && fm.isAtWar(mine, f)) {
-                badge = "[WAR] ";
-                badgeColor = NamedTextColor.RED;
-            } else {
-                badge = "";
-                badgeColor = f.tier().color;
-            }
+            String badge = "";
+            NamedTextColor badgeColor = f.tier().color;
+            if (f == mine) { badge = "[YOURS] "; badgeColor = NamedTextColor.GREEN; }
+            else if (mine != null && fm.isAllied(mine, f)) { badge = "[ALLY] "; badgeColor = NamedTextColor.AQUA; }
+            else if (mine != null && fm.isAtWar(mine, f)) { badge = "[WAR] "; badgeColor = NamedTextColor.RED; }
+            else if (mine != null && mine.pendingAllies.contains(f.name)) { badge = "[ALLY REQ] "; badgeColor = NamedTextColor.LIGHT_PURPLE; }
 
             Component label = Component.text(badge, badgeColor, TextDecoration.BOLD)
                     .append(Component.text(f.name + " [" + f.tier().display + "]", f.tier().color));
 
             Component tooltip = Component.text("Leader: " + f.leaderName + (f.isPlayerLed() ? " (Player)" : " (AI Boss)") + "\n", NamedTextColor.GRAY)
-                    .append(Component.text("Treasury: $" + (int) f.treasury + " | Bots: " + bm.countBots(f) + "\n", NamedTextColor.GREEN))
+                    .append(Component.text("Treasury: $" + (int) f.treasury + " | Conquests: " + f.conquestWins + "\n", NamedTextColor.GREEN))
+                    .append(Component.text("Allies: " + (f.allies.isEmpty() ? "None" : String.join(", ", f.allies)) + "\n", NamedTextColor.AQUA))
                     .append(Component.text("Wars: " + (f.wars.isEmpty() ? "Peaceful" : String.join(", ", f.wars)), NamedTextColor.RED));
 
             String facName = f.name;
-            buttons.add(ActionButton.create(label, tooltip, 170, run(p, player -> {
+            buttons.add(ActionButton.create(label, tooltip, 175, run(p, player -> {
                 Faction target = fm.get(facName);
                 if (target != null) openFactionDetail(player, target);
                 else openFactionList(player);
             })));
         }
 
-        ActionButton back = ActionButton.create(
-                Component.text("← Back", NamedTextColor.YELLOW),
-                null,
-                140,
-                run(p, this::openMainMenu)
-        );
-
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
         Dialog dialog = Dialog.create(b -> b.empty()
-                .base(DialogBase.builder(Component.text("All Factions", NamedTextColor.GOLD, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(List.of(DialogBody.plainMessage(
-                                Component.text("Select any faction to view its dossier and diplomatic actions.", NamedTextColor.GRAY))))
+                .base(DialogBase.builder(Component.text("All Kingdoms", NamedTextColor.GOLD, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text("Select a faction for diplomacy, war, trade, alliances, or stealth missions.", NamedTextColor.GRAY))))
                         .build())
                 .type(DialogType.multiAction(buttons, back, 2)));
-
         p.showDialog(dialog);
     }
-
-    // ---------------------------------------------------------------- Faction Dossier
 
     public void openFactionDetail(Player p, Faction target) {
         Faction mine = fm.getPlayerFaction(p.getUniqueId());
         boolean isMine = mine == target;
         boolean atWar = mine != null && fm.isAtWar(mine, target);
+        boolean allied = mine != null && fm.isAllied(mine, target);
 
-        String coords = target.home() == null
-                ? "Not set"
+        String coords = target.home() == null ? "Not set"
                 : (int) target.hx + ", " + (int) target.hy + ", " + (int) target.hz + " (" + target.world + ")";
 
         List<DialogBody> body = List.of(
@@ -273,12 +254,13 @@ public class FactionDialogUI {
                                 .append(Component.text(target.leaderName + (target.isPlayerLed() ? " (Player)\n" : " (AI Boss)\n"), NamedTextColor.WHITE))
                                 .append(Component.text("Treasury: ", NamedTextColor.GRAY))
                                 .append(Component.text("$" + (int) target.treasury, NamedTextColor.GREEN))
-                                .append(Component.text("  |  Active Bots: ", NamedTextColor.GRAY))
-                                .append(Component.text(bm.countBots(target) + "\n", NamedTextColor.AQUA))
-                                .append(Component.text("Claims: ", NamedTextColor.GRAY))
-                                .append(Component.text(target.claims.size() + " chunks\n", NamedTextColor.YELLOW))
-                                .append(Component.text("Keep Coords: ", NamedTextColor.GRAY))
-                                .append(Component.text(coords + "\n", NamedTextColor.WHITE))
+                                .append(Component.text("  |  Conquests: ", NamedTextColor.GRAY))
+                                .append(Component.text(target.conquestWins + "\n", NamedTextColor.GOLD))
+                                .append(Component.text("Bots: ", NamedTextColor.GRAY))
+                                .append(Component.text(bm.countBots(target) + " (+" + target.bonusCitizens + " Bonus)  |  Claims: " + target.claims.size() + "\n", NamedTextColor.AQUA))
+                                .append(Component.text("Keep Coords: ", NamedTextColor.GRAY)).append(Component.text(coords + "\n", NamedTextColor.WHITE))
+                                .append(Component.text("Allies: ", NamedTextColor.GRAY))
+                                .append(Component.text((target.allies.isEmpty() ? "None" : String.join(", ", target.allies)) + "\n", NamedTextColor.AQUA))
                                 .append(Component.text("Wars: ", NamedTextColor.GRAY))
                                 .append(Component.text(target.wars.isEmpty() ? "Peaceful" : String.join(", ", target.wars),
                                         target.wars.isEmpty() ? NamedTextColor.GREEN : NamedTextColor.RED))
@@ -289,146 +271,382 @@ public class FactionDialogUI {
         List<ActionButton> actions = new ArrayList<>();
 
         if (mine == null) {
-            actions.add(ActionButton.create(
-                    Component.text("Join " + targetName, NamedTextColor.GREEN, TextDecoration.BOLD),
-                    Component.text("Become a member of " + targetName + "."),
-                    160,
-                    run(p, player -> {
+            actions.add(ActionButton.create(Component.text("Join " + targetName, NamedTextColor.GREEN, TextDecoration.BOLD),
+                    null, 165, run(p, player -> {
                         player.performCommand("lf join " + targetName);
-                        Faction refreshed = fm.get(targetName);
-                        if (refreshed != null) openFactionDetail(player, refreshed);
-                    })
-            ));
+                        Faction ref = fm.get(targetName);
+                        if (ref != null) openFactionDetail(player, ref);
+                    })));
         } else if (isMine) {
             if (!target.isPlayerLed()) {
-                actions.add(ActionButton.create(
-                        Component.text("Start Coup Duel", NamedTextColor.GOLD, TextDecoration.BOLD),
-                        Component.text("Summon " + target.leaderName + " for a 1v1 takeover duel!"),
-                        160,
-                        run(p, player -> player.performCommand("lf coup"))
-                ));
+                actions.add(ActionButton.create(Component.text("Start Coup Duel", NamedTextColor.GOLD, TextDecoration.BOLD),
+                        null, 165, run(p, player -> player.performCommand("lf coup"))));
             }
-            actions.add(ActionButton.create(
-                    Component.text("Claim Current Chunk", NamedTextColor.AQUA),
-                    null,
-                    160,
-                    run(p, player -> {
-                        player.performCommand("lf claim");
-                        Faction refreshed = fm.get(targetName);
-                        if (refreshed != null) openFactionDetail(player, refreshed);
-                    })
-            ));
-            if (target.leaderId == null || target.leaderId.equals(p.getUniqueId())) {
-                actions.add(ActionButton.create(
-                        Component.text("Set Home & Build Base", NamedTextColor.GREEN),
-                        Component.text("Moves faction home here and constructs your tier keep."),
-                        160,
-                        run(p, player -> player.performCommand("lf sethome"))
-                ));
+            if (mine.hasRole(p.getUniqueId(), FactionRole.OFFICER)) {
+                actions.add(ActionButton.create(Component.text("Claim Current Chunk", NamedTextColor.AQUA),
+                        null, 165, run(p, player -> {
+                            player.performCommand("lf claim");
+                            openFactionDetail(player, target);
+                        })));
             }
-            actions.add(ActionButton.create(
-                    Component.text("Rebuild / Upgrade Base", NamedTextColor.YELLOW),
-                    null,
-                    160,
-                    run(p, player -> player.performCommand("lf buildbase " + targetName))
-            ));
-            actions.add(ActionButton.create(
-                    Component.text("Leave Faction", NamedTextColor.RED),
-                    null,
-                    160,
-                    run(p, player -> openConfirm(
-                            player,
-                            "Leave " + targetName + "?",
-                            "Are you sure you want to leave " + targetName + "?",
-                            confirmed -> {
-                                confirmed.performCommand("lf leave");
-                                openMainMenu(confirmed);
-                            },
-                            cancelled -> {
-                                Faction refreshed = fm.get(targetName);
-                                if (refreshed != null) openFactionDetail(cancelled, refreshed);
-                            }
-                    ))
-            ));
-        } else if (atWar) {
-            actions.add(ActionButton.create(
-                    Component.text("Make Peace", NamedTextColor.GREEN, TextDecoration.BOLD),
-                    Component.text("End your war with " + targetName + "."),
-                    160,
-                    run(p, player -> openConfirm(
-                            player,
-                            "Make Peace with " + targetName + "?",
-                            "This will end hostilities between " + mine.name + " and " + targetName + ".",
-                            confirmed -> {
-                                confirmed.performCommand("lf peace " + targetName);
-                                Faction refreshed = fm.get(targetName);
-                                if (refreshed != null) openFactionDetail(confirmed, refreshed);
-                            },
-                            cancelled -> {
-                                Faction refreshed = fm.get(targetName);
-                                if (refreshed != null) openFactionDetail(cancelled, refreshed);
-                            }
-                    ))
-            ));
+            if (mine.hasRole(p.getUniqueId(), FactionRole.LEADER)) {
+                actions.add(ActionButton.create(Component.text("Set Home & Build Base", NamedTextColor.GREEN),
+                        null, 165, run(p, player -> player.performCommand("lf sethome"))));
+            }
+            if (mine.hasRole(p.getUniqueId(), FactionRole.GENERAL)) {
+                actions.add(ActionButton.create(Component.text("Rebuild / Upgrade Base", NamedTextColor.YELLOW),
+                        null, 165, run(p, player -> player.performCommand("lf buildbase " + targetName))));
+            }
+            actions.add(ActionButton.create(Component.text("Leave Faction", NamedTextColor.RED),
+                    null, 165, run(p, player -> openConfirm(player, "Leave " + targetName + "?",
+                            "Leave " + targetName + " and reset your faction rank?",
+                            c -> { c.performCommand("lf leave"); openMainMenu(c); },
+                            c -> openFactionDetail(c, target)))));
         } else {
-            actions.add(ActionButton.create(
-                    Component.text("Declare War!", NamedTextColor.RED, TextDecoration.BOLD),
-                    Component.text("Bots and players will fight on sight and loot treasuries!"),
-                    160,
-                    run(p, player -> openConfirm(
-                            player,
-                            "Declare War on " + targetName + "?",
-                            targetName + " guards and scouts will attack your faction on sight!",
-                            confirmed -> {
-                                confirmed.performCommand("lf war " + targetName);
-                                Faction refreshed = fm.get(targetName);
-                                if (refreshed != null) openFactionDetail(confirmed, refreshed);
-                            },
-                            cancelled -> {
-                                Faction refreshed = fm.get(targetName);
-                                if (refreshed != null) openFactionDetail(cancelled, refreshed);
-                            }
-                    ))
-            ));
+            boolean isOfficer = mine.hasRole(p.getUniqueId(), FactionRole.OFFICER);
+            boolean isGeneral = mine.hasRole(p.getUniqueId(), FactionRole.GENERAL);
+            boolean isLeader = mine.hasRole(p.getUniqueId(), FactionRole.LEADER);
+
+            if (atWar) {
+                if (isGeneral) {
+                    actions.add(ActionButton.create(Component.text("⚔ Launch Assault Squad", NamedTextColor.RED, TextDecoration.BOLD),
+                            Component.text("Summon faction soldiers beside you to attack " + targetName + "!"),
+                            170, run(p, player -> player.performCommand("lf mission attack " + targetName))));
+                    actions.add(ActionButton.create(Component.text("👑 Challenge Conquest Boss", NamedTextColor.GOLD, TextDecoration.BOLD),
+                            Component.text("Defeat their Boss at their Keep to annex land, citizens & treasury!"),
+                            170, run(p, player -> player.performCommand("lf conquest " + targetName))));
+                }
+                if (isOfficer) {
+                    actions.add(ActionButton.create(Component.text("Make Peace", NamedTextColor.GREEN, TextDecoration.BOLD),
+                            null, 170, run(p, player -> openConfirm(player, "Make Peace with " + targetName + "?",
+                                    "End hostilities with " + targetName + "?",
+                                    c -> { c.performCommand("lf peace " + targetName); openFactionDetail(c, target); },
+                                    c -> openFactionDetail(c, target)))));
+                }
+            } else {
+                if (isGeneral && !allied) {
+                    actions.add(ActionButton.create(Component.text("🥷 Stealth Invisibility Heist", NamedTextColor.DARK_AQUA, TextDecoration.BOLD),
+                            Component.text("Turn invisible with 3 Shadow Scouts to rob " + targetName + "'s Keep chests!"),
+                            170, run(p, player -> player.performCommand("lf mission stealth " + targetName))));
+                }
+                if (isOfficer) {
+                    actions.add(ActionButton.create(Component.text("🤝 Propose Resource Trade", NamedTextColor.GOLD),
+                            allied ? Component.text("Allied 25% discount active!") : Component.text("Trade resources or treasury with " + targetName),
+                            170, run(p, player -> openProposeTradeDialog(player, target))));
+                }
+                if (isLeader) {
+                    if (allied) {
+                        actions.add(ActionButton.create(Component.text("Break Alliance", NamedTextColor.RED),
+                                null, 170, run(p, player -> openConfirm(player, "Break Alliance with " + targetName + "?",
+                                        "End your mutual alliance?",
+                                        c -> { c.performCommand("lf unally " + targetName); openFactionDetail(c, target); },
+                                        c -> openFactionDetail(c, target)))));
+                    } else {
+                        String allyLabel = mine.pendingAllies.contains(targetName) ? "Accept Alliance Request!" : "Request Alliance";
+                        actions.add(ActionButton.create(Component.text(allyLabel, NamedTextColor.AQUA, TextDecoration.BOLD),
+                                null, 170, run(p, player -> {
+                                    player.performCommand("lf ally " + targetName);
+                                    openFactionDetail(player, target);
+                                })));
+                    }
+                }
+                if (isOfficer && !allied) {
+                    actions.add(ActionButton.create(Component.text("Declare War!", NamedTextColor.RED, TextDecoration.BOLD),
+                            null, 170, run(p, player -> openConfirm(player, "Declare War on " + targetName + "?",
+                                    "Allows siege block-breaking and open war against " + targetName + "!",
+                                    c -> { c.performCommand("lf war " + targetName); openFactionDetail(c, target); },
+                                    c -> openFactionDetail(c, target)))));
+                }
+            }
         }
 
         if (p.isOp() && target.home() != null) {
-            actions.add(ActionButton.create(
-                    Component.text("Admin TP Outside Keep", NamedTextColor.LIGHT_PURPLE),
-                    null,
-                    160,
-                    run(p, player -> player.performCommand("lf tp " + targetName))
-            ));
+            actions.add(ActionButton.create(Component.text("Admin TP to Keep", NamedTextColor.LIGHT_PURPLE),
+                    null, 165, run(p, player -> player.performCommand("lf tp " + targetName))));
         }
 
-        ActionButton back = ActionButton.create(
-                Component.text("← Back to Factions", NamedTextColor.YELLOW),
-                null,
-                150,
-                run(p, this::openFactionList)
-        );
-
+        ActionButton back = ActionButton.create(Component.text("← Back to Factions", NamedTextColor.YELLOW), null, 150, run(p, this::openFactionList));
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text("Dossier: " + target.name, target.tier().color, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(body)
-                        .build())
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(body).build())
                 .type(DialogType.multiAction(actions, back, 2)));
-
         p.showDialog(dialog);
     }
 
-    // ---------------------------------------------------------------- Create Faction (Text Input)
+    // =========================================================================
+    // SCALING QUESTS & RANK-UP SCREEN
+    // =========================================================================
+
+    public void openQuestDialog(Player p) {
+        QuestProgress qp = fm.getOrAssignQuest(p.getUniqueId());
+        Faction mine = fm.getPlayerFaction(p.getUniqueId());
+        String rankMilestone = switch (qp.level) {
+            case 1 -> "Recruit → Member";
+            case 2 -> "Member → Officer (unlocks War & Trading)";
+            case 3 -> "Officer → General (unlocks Army & Stealth Missions)";
+            default -> "+1 Bonus Citizen & Big Emerald Pouch";
+        };
+
+        List<DialogBody> body = List.of(DialogBody.plainMessage(
+                Component.text("Active Quest — Level " + qp.level + "\n", NamedTextColor.GOLD, TextDecoration.BOLD)
+                        .append(Component.text("Trial: ", NamedTextColor.GRAY)).append(Component.text(qp.type.title + "\n", NamedTextColor.AQUA))
+                        .append(Component.text("Objective: ", NamedTextColor.GRAY)).append(Component.text(qp.type.description + "\n", NamedTextColor.WHITE))
+                        .append(Component.text("Progress: ", NamedTextColor.GRAY)).append(Component.text(qp.progress + " / " + qp.target + "\n", NamedTextColor.GREEN, TextDecoration.BOLD))
+                        .append(Component.text("Reward: ", NamedTextColor.GRAY)).append(Component.text((3 + qp.level * 2) + " Emeralds + $" + (150 * qp.level)
+                                + (mine != null ? " + " + rankMilestone : ""), NamedTextColor.YELLOW))
+        ));
+
+        List<ActionButton> actions = new ArrayList<>();
+        if (qp.type == QuestType.DELIVER_SUPPLIES) {
+            actions.add(ActionButton.create(
+                    Component.text("📦 Turn In Iron / Logs / Coal", NamedTextColor.GREEN, TextDecoration.BOLD),
+                    Component.text("Turns in supplies from your inventory toward your quest."),
+                    200,
+                    run(p, player -> {
+                        String err = kmm.turnInSupplies(player);
+                        if (err != null) player.sendMessage(Component.text(err, NamedTextColor.RED));
+                        openQuestDialog(player);
+                    })
+            ));
+        }
+
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text("Quests & Rank Progression", NamedTextColor.GOLD, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(body).build())
+                .type(DialogType.multiAction(actions, back, 1)));
+        p.showDialog(dialog);
+    }
+
+    // =========================================================================
+    // ARMY ORDERS & GENERAL+ MISSIONS
+    // =========================================================================
+
+    public void openArmyAndMissionsDialog(Player p) {
+        Faction mine = fm.getPlayerFaction(p.getUniqueId());
+        if (mine == null) { openMainMenu(p); return; }
+        SquadOrder cur = bm.getSquadOrder(mine);
+        boolean isGeneral = mine.hasRole(p.getUniqueId(), FactionRole.GENERAL);
+
+        List<ActionButton> actions = new ArrayList<>();
+        for (SquadOrder ord : SquadOrder.values()) {
+            boolean active = ord == cur;
+            actions.add(ActionButton.create(
+                    Component.text((active ? "★ " : "") + "Order: " + ord.name(), active ? NamedTextColor.GREEN : NamedTextColor.YELLOW),
+                    null, 155,
+                    run(p, player -> {
+                        if (!mine.hasRole(player.getUniqueId(), FactionRole.OFFICER)) {
+                            player.sendMessage(Component.text("Only Officers+ can issue squad orders!", NamedTextColor.RED));
+                            return;
+                        }
+                        bm.setSquadOrder(mine, ord, player);
+                        player.sendMessage(Component.text("Squad order set to " + ord.name() + "!", NamedTextColor.GREEN));
+                        openArmyAndMissionsDialog(player);
+                    })
+            ));
+        }
+
+        if (isGeneral) {
+            for (String warName : mine.wars) {
+                actions.add(ActionButton.create(
+                        Component.text("⚔ Assault " + warName, NamedTextColor.RED, TextDecoration.BOLD),
+                        Component.text("Deploy an assault squad behind you!"),
+                        160,
+                        run(p, player -> player.performCommand("lf mission attack " + warName))
+                ));
+            }
+            for (Faction f : fm.all()) {
+                if (f != mine && !fm.isAllied(mine, f)) {
+                    String fn = f.name;
+                    actions.add(ActionButton.create(
+                            Component.text("🥷 Stealth Heist: " + fn, NamedTextColor.DARK_AQUA),
+                            Component.text("2m Invisibility + 3 Shadow Scouts to steal from " + fn + "!"),
+                            160,
+                            run(p, player -> player.performCommand("lf mission stealth " + fn))
+                    ));
+                }
+            }
+        }
+
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text("Army Orders & Missions", NamedTextColor.RED, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text(
+                                "Current Order: " + cur.name() + "\n"
+                                        + (isGeneral ? "As General+, you can deploy Assault Squads & Stealth Invisibility Heists!"
+                                        : "Reach General rank (Quest Lv.3) to lead Assault & Stealth Missions!"), NamedTextColor.GRAY))))
+                        .build())
+                .type(DialogType.multiAction(actions, back, 2)));
+        p.showDialog(dialog);
+    }
+
+    // =========================================================================
+    // ROLES & ROSTER
+    // =========================================================================
+
+    public void openRosterDialog(Player p) {
+        Faction mine = fm.getPlayerFaction(p.getUniqueId());
+        if (mine == null) { openMainMenu(p); return; }
+        boolean canManage = mine.hasRole(p.getUniqueId(), FactionRole.OFFICER);
+
+        List<ActionButton> actions = new ArrayList<>();
+        for (UUID uid : mine.members) {
+            OfflinePlayer op = Bukkit.getOfflinePlayer(uid);
+            String mName = op.getName() != null ? op.getName() : uid.toString().substring(0, 8);
+            FactionRole role = mine.getRole(uid);
+            actions.add(ActionButton.create(
+                    Component.text(mName + " [" + role.display + "]", role.color),
+                    canManage ? Component.text("Click to Promote / Demote") : null,
+                    165,
+                    canManage ? run(p, player -> openMemberRankDialog(player, mine, uid, mName)) : null
+            ));
+        }
+
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text(mine.name + " Roster", NamedTextColor.AQUA, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text("Members rank up automatically via Quests or Officer/Leader promotion.", NamedTextColor.GRAY))))
+                        .build())
+                .type(DialogType.multiAction(actions, back, 2)));
+        p.showDialog(dialog);
+    }
+
+    private void openMemberRankDialog(Player p, Faction mine, UUID targetId, String targetName) {
+        FactionRole cur = mine.getRole(targetId);
+        List<ActionButton> actions = new ArrayList<>();
+        if (mine.hasRole(p.getUniqueId(), FactionRole.LEADER) || cur == FactionRole.RECRUIT) {
+            actions.add(ActionButton.create(Component.text("▲ Promote " + targetName, NamedTextColor.GREEN, TextDecoration.BOLD),
+                    null, 170, run(p, player -> {
+                        String err = fm.promoteMember(mine, targetId);
+                        player.sendMessage(err != null ? Component.text(err, NamedTextColor.RED)
+                                : Component.text("Promoted " + targetName + " to " + mine.getRole(targetId).display + "!", NamedTextColor.GREEN));
+                        openRosterDialog(player);
+                    })));
+        }
+        if (mine.hasRole(p.getUniqueId(), FactionRole.LEADER)) {
+            actions.add(ActionButton.create(Component.text("▼ Demote " + targetName, NamedTextColor.RED),
+                    null, 170, run(p, player -> {
+                        String err = fm.demoteMember(mine, targetId);
+                        player.sendMessage(err != null ? Component.text(err, NamedTextColor.RED)
+                                : Component.text("Demoted " + targetName + " to " + mine.getRole(targetId).display + ".", NamedTextColor.YELLOW));
+                        openRosterDialog(player);
+                    })));
+        }
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openRosterDialog));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text("Rank: " + targetName + " (" + cur.display + ")", cur.color, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE).build())
+                .type(DialogType.multiAction(actions, back, 1)));
+        p.showDialog(dialog);
+    }
+
+    // =========================================================================
+    // INTER-FACTION TRADE BOARD
+    // =========================================================================
+
+    public void openTradeBoard(Player p) {
+        Faction mine = fm.getPlayerFaction(p.getUniqueId());
+        if (mine == null) { openMainMenu(p); return; }
+
+        List<TradeOffer> incoming = kmm.getPendingTradesFor(mine);
+        List<ActionButton> actions = new ArrayList<>();
+
+        for (TradeOffer off : incoming) {
+            actions.add(ActionButton.create(
+                    Component.text("✔ Accept [" + off.id + "] from " + off.fromFaction, NamedTextColor.GREEN, TextDecoration.BOLD),
+                    Component.text("Receive " + off.offerAmount + "x " + off.offerGood.display
+                            + " for " + off.requestAmount + "x " + off.requestGood.display),
+                    210,
+                    run(p, player -> {
+                        String err = kmm.acceptTrade(player, off.id);
+                        if (err != null) player.sendMessage(Component.text(err, NamedTextColor.RED));
+                        openTradeBoard(player);
+                    })
+            ));
+        }
+
+        if (mine.hasRole(p.getUniqueId(), FactionRole.OFFICER)) {
+            for (Faction f : fm.all()) {
+                if (f != mine && !fm.isAtWar(mine, f)) {
+                    String fn = f.name;
+                    boolean ally = fm.isAllied(mine, f);
+                    actions.add(ActionButton.create(
+                            Component.text((ally ? "🤝 [ALLY] " : "") + "Trade with " + fn, ally ? NamedTextColor.AQUA : NamedTextColor.GOLD),
+                            null, 165,
+                            run(p, player -> {
+                                Faction target = fm.get(fn);
+                                if (target != null) openProposeTradeDialog(player, target);
+                            })
+                    ));
+                }
+            }
+        }
+
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text("Inter-Faction Trade Board", NamedTextColor.GOLD, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text(
+                                "Incoming Offers: " + incoming.size() + " | Allies receive a 25% trade bonus!", NamedTextColor.GRAY))))
+                        .build())
+                .type(DialogType.multiAction(actions, back, 2)));
+        p.showDialog(dialog);
+    }
+
+    public void openProposeTradeDialog(Player p, Faction target) {
+        Faction mine = fm.getPlayerFaction(p.getUniqueId());
+        if (mine == null) return;
+        boolean allied = fm.isAllied(mine, target);
+        int discountPct = allied ? 25 : 0;
+
+        List<ActionButton> actions = List.of(
+                tradeBtn(p, target, TradeGood.LOGS, 16, TradeGood.TREASURY, allied ? 120 : 95, "Give 16 Logs → +Treasury"),
+                tradeBtn(p, target, TradeGood.IRON, 8, TradeGood.TREASURY, allied ? 180 : 140, "Give 8 Iron → +Treasury"),
+                tradeBtn(p, target, TradeGood.DIAMONDS, 2, TradeGood.TREASURY, allied ? 275 : 220, "Give 2 Diamonds → +Treasury"),
+                tradeBtn(p, target, TradeGood.COAL, 16, TradeGood.EMERALDS, allied ? 3 : 2, "Give 16 Coal → Emeralds"),
+                tradeBtn(p, target, TradeGood.TREASURY, allied ? 120 : 150, TradeGood.IRON, 8, "Pay Treasury → Buy 8 Iron"),
+                tradeBtn(p, target, TradeGood.TREASURY, allied ? 175 : 220, TradeGood.DIAMONDS, 2, "Pay Treasury → Buy 2 Diamonds"),
+                tradeBtn(p, target, TradeGood.TREASURY, allied ? 100 : 130, TradeGood.FOOD, 16, "Pay Treasury → Buy 16 Steak"),
+                tradeBtn(p, target, TradeGood.TREASURY, allied ? 140 : 180, TradeGood.EMERALDS, 4, "Pay Treasury → Buy 4 Emeralds")
+        );
+
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openTradeBoard));
+        Dialog dialog = Dialog.create(b -> b.empty()
+                .base(DialogBase.builder(Component.text("Trade with " + target.name, NamedTextColor.GOLD, TextDecoration.BOLD))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text(
+                                (allied ? "🤝 Ally Bonus Active (" + discountPct + "% better rates!)\n" : "")
+                                        + "Your Treasury: $" + (int) mine.treasury + " | Their Treasury: $" + (int) target.treasury, NamedTextColor.GRAY))))
+                        .build())
+                .type(DialogType.multiAction(actions, back, 2)));
+        p.showDialog(dialog);
+    }
+
+    private ActionButton tradeBtn(Player p, Faction target, TradeGood offer, int offerAmt, TradeGood req, int reqAmt, String label) {
+        return ActionButton.create(
+                Component.text(label + " (" + offerAmt + " ⇄ " + reqAmt + ")", NamedTextColor.GREEN),
+                null, 195,
+                run(p, player -> {
+                    String err = kmm.proposeTrade(player, target, offer, offerAmt, req, reqAmt);
+                    if (err != null) player.sendMessage(Component.text(err, NamedTextColor.RED));
+                    openProposeTradeDialog(player, target);
+                })
+        );
+    }
+
+    // =========================================================================
+    // CREATE FACTION, AUDIO TEST & CONFIRMATION
+    // =========================================================================
 
     public void openCreateFactionDialog(Player p) {
         UUID id = p.getUniqueId();
-
         ActionButton createBtn = ActionButton.create(
                 Component.text("Found Faction", NamedTextColor.GREEN, TextDecoration.BOLD),
-                Component.text("Creates the faction and builds your starter outpost here."),
-                150,
+                null, 150,
                 DialogAction.customClick((view, audience) -> {
                     Player player = Bukkit.getPlayer(id);
                     if (player == null || !player.isOnline()) return;
@@ -444,130 +662,50 @@ public class FactionDialogUI {
                     }
                 }, once())
         );
-
-        ActionButton cancelBtn = ActionButton.create(
-                Component.text("Cancel", NamedTextColor.GRAY),
-                null,
-                140,
-                run(p, this::openMainMenu)
-        );
-
+        ActionButton cancelBtn = ActionButton.create(Component.text("Cancel", NamedTextColor.GRAY), null, 140, run(p, this::openMainMenu));
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text("Found a New Faction", NamedTextColor.GREEN, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(List.of(DialogBody.plainMessage(
-                                Component.text("Your starter camp will be built at your current location with $500 treasury.", NamedTextColor.GRAY))))
-                        .inputs(List.of(
-                                DialogInput.text("faction_name",
-                                                Component.text("Faction Name (3-16 chars: letters, numbers, _)"))
-                                        .width(220)
-                                        .maxLength(16)
-                                        .labelVisible(true)
-                                        .build()
-                        ))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text("Your starter camp will be built at your current location with $500 treasury.", NamedTextColor.GRAY))))
+                        .inputs(List.of(DialogInput.text("faction_name", Component.text("Faction Name (3-16 chars: letters, numbers, _)"))
+                                .width(220).maxLength(16).labelVisible(true).build()))
                         .build())
                 .type(DialogType.confirmation(createBtn, cancelBtn)));
-
         p.showDialog(dialog);
     }
-
-    // ---------------------------------------------------------------- Music & Audio Test
 
     public void openAudioDialog(Player p) {
         boolean musicOn = !wam.isMuted(p);
-
         List<ActionButton> actions = List.of(
-                ActionButton.create(
-                        Component.text(musicOn ? "Combat Music: ON (Click to Mute)" : "Combat Music: MUTED (Click to Enable)",
+                ActionButton.create(Component.text(musicOn ? "Combat Music: ON (Click to Mute)" : "Combat Music: MUTED (Click to Enable)",
                                 musicOn ? NamedTextColor.GREEN : NamedTextColor.RED, TextDecoration.BOLD),
-                        null,
-                        200,
-                        run(p, player -> {
-                            boolean enabled = wam.toggleMusic(player);
-                            player.sendMessage(enabled
-                                    ? Component.text("Dynamic battle & boss music enabled.", NamedTextColor.GREEN)
-                                    : Component.text("Dynamic battle & boss music muted.", NamedTextColor.YELLOW));
-                            openAudioDialog(player);
-                        })
-                ),
-                ActionButton.create(
-                        Component.text("▶ Test War Theme (tiny aether rat)", NamedTextColor.AQUA),
-                        Component.text("Plays livingfactions:war_theme for 30s to test your pack."),
-                        200,
-                        run(p, player -> {
-                            wam.previewTrack(player, "war");
-                            player.sendMessage(Component.text("Playing war_theme (tiny aether rat)...", NamedTextColor.AQUA));
-                            openAudioDialog(player);
-                        })
-                ),
-                ActionButton.create(
-                        Component.text("▶ Test Boss Theme (tiny fire rat)", NamedTextColor.GOLD),
-                        Component.text("Plays livingfactions:boss_theme for 30s to test your pack."),
-                        200,
-                        run(p, player -> {
-                            wam.previewTrack(player, "boss");
-                            player.sendMessage(Component.text("Playing boss_theme (tiny fire rat)...", NamedTextColor.GOLD));
-                            openAudioDialog(player);
-                        })
-                ),
-                ActionButton.create(
-                        Component.text("■ Stop Audio Preview", NamedTextColor.GRAY),
-                        null,
-                        200,
-                        run(p, player -> {
-                            wam.stopPreview(player);
-                            openAudioDialog(player);
-                        })
-                )
+                        null, 200, run(p, player -> { wam.toggleMusic(player); openAudioDialog(player); })),
+                ActionButton.create(Component.text("▶ Test War Theme (tiny aether rat)", NamedTextColor.AQUA),
+                        null, 200, run(p, player -> { wam.previewTrack(player, "war"); openAudioDialog(player); })),
+                ActionButton.create(Component.text("▶ Test Boss Theme (tiny fire rat)", NamedTextColor.GOLD),
+                        null, 200, run(p, player -> { wam.previewTrack(player, "boss"); openAudioDialog(player); })),
+                ActionButton.create(Component.text("■ Stop Audio Preview", NamedTextColor.GRAY),
+                        null, 200, run(p, player -> { wam.stopPreview(player); openAudioDialog(player); }))
         );
-
-        ActionButton back = ActionButton.create(
-                Component.text("← Back", NamedTextColor.YELLOW),
-                null,
-                140,
-                run(p, this::openMainMenu)
-        );
-
+        ActionButton back = ActionButton.create(Component.text("← Back", NamedTextColor.YELLOW), null, 140, run(p, this::openMainMenu));
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text("Music & Resource Pack Test", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(List.of(DialogBody.plainMessage(
-                                Component.text("Make sure your Jukebox/Note Blocks volume slider is turned up in Options -> Music & Sounds.", NamedTextColor.GRAY))))
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .body(List.of(DialogBody.plainMessage(Component.text("Make sure your Jukebox/Note Blocks slider is turned up.", NamedTextColor.GRAY))))
                         .build())
                 .type(DialogType.multiAction(actions, back, 1)));
-
         p.showDialog(dialog);
     }
 
-    // ---------------------------------------------------------------- Confirmation Helper
-
     private void openConfirm(Player p, String title, String message, Consumer<Player> onConfirm, Consumer<Player> onCancel) {
-        ActionButton yes = ActionButton.create(
-                Component.text("Confirm", NamedTextColor.GREEN, TextDecoration.BOLD),
-                null,
-                140,
-                run(p, onConfirm)
-        );
-        ActionButton no = ActionButton.create(
-                Component.text("Cancel", NamedTextColor.RED),
-                null,
-                140,
-                run(p, onCancel)
-        );
-
+        ActionButton yes = ActionButton.create(Component.text("Confirm", NamedTextColor.GREEN, TextDecoration.BOLD), null, 140, run(p, onConfirm));
+        ActionButton no = ActionButton.create(Component.text("Cancel", NamedTextColor.RED), null, 140, run(p, onCancel));
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(title, NamedTextColor.GOLD, TextDecoration.BOLD))
-                        .canCloseWithEscape(true)
-                        .pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE)
                         .body(List.of(DialogBody.plainMessage(Component.text(message, NamedTextColor.GRAY))))
                         .build())
                 .type(DialogType.confirmation(yes, no)));
-
         p.showDialog(dialog);
     }
 }
