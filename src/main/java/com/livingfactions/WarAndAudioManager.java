@@ -32,6 +32,10 @@ public class WarAndAudioManager implements Listener {
     private static final Sound BOSS_THEME = Sound.sound(
             Key.key("livingfactions", "boss_theme"), Sound.Source.RECORD, 1.0f, 1.0f);
 
+    private static final long WAR_LOOP_MS = 158_000L;   // tiny aether rat (2:38)
+    private static final long BOSS_LOOP_MS = 150_000L;  // tiny fire rat (2:30)
+    private static final long PREVIEW_MS = 30_000L;
+
     private final JavaPlugin plugin;
     private final FactionManager fm;
     private final BotManager bm;
@@ -39,6 +43,8 @@ public class WarAndAudioManager implements Listener {
     private final Map<String, UUID> activeChallengers = new HashMap<>();
     private final Set<UUID> mutedPlayers = new HashSet<>();
     private final Map<UUID, String> playingTrack = new HashMap<>();
+    private final Map<UUID, Long> trackStartedAt = new HashMap<>();
+    private final Map<UUID, Long> previewUntil = new HashMap<>();
     private BukkitTask audioTask;
 
     public WarAndAudioManager(JavaPlugin plugin, FactionManager fm, BotManager bm) {
@@ -58,6 +64,7 @@ public class WarAndAudioManager implements Listener {
         for (BossBar bar : activeBossBars.values()) bar.removeAll();
         activeBossBars.clear();
         activeChallengers.clear();
+        previewUntil.clear();
     }
 
     public String declareWar(Player p, String targetName) {
@@ -83,7 +90,8 @@ public class WarAndAudioManager implements Listener {
         Bukkit.broadcast(Component.text("🕊 PEACE: " + mine.name + " and " + target.name + " ended their war.", NamedTextColor.GREEN));
         return null;
     }
-      public String startCoup(Player p) {
+
+    public String startCoup(Player p) {
         Faction f = fm.getPlayerFaction(p.getUniqueId());
         if (f == null) return "Join a faction first with /lf join <faction>!";
         if (p.getUniqueId().equals(f.leaderId)) return "You are already the leader of " + f.name + "!";
@@ -105,14 +113,35 @@ public class WarAndAudioManager implements Listener {
         return null;
     }
 
+    public boolean isMuted(Player p) {
+        return mutedPlayers.contains(p.getUniqueId());
+    }
+
     public boolean toggleMusic(Player p) {
         if (mutedPlayers.remove(p.getUniqueId())) return true;
         mutedPlayers.add(p.getUniqueId());
+        previewUntil.remove(p.getUniqueId());
         stopMusic(p);
         return false;
     }
 
+    public void previewTrack(Player p, String track) {
+        mutedPlayers.remove(p.getUniqueId());
+        previewUntil.put(p.getUniqueId(), System.currentTimeMillis() + PREVIEW_MS);
+        stopMusic(p);
+        p.stopSound(SoundCategory.MUSIC);
+        p.playSound(track.equals("boss") ? BOSS_THEME : WAR_THEME);
+        playingTrack.put(p.getUniqueId(), track);
+        trackStartedAt.put(p.getUniqueId(), System.currentTimeMillis());
+    }
+
+    public void stopPreview(Player p) {
+        previewUntil.remove(p.getUniqueId());
+        stopMusic(p);
+    }
+
     private void tickCombatAndAudio() {
+        long now = System.currentTimeMillis();
         Iterator<Map.Entry<String, UUID>> it = activeChallengers.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, UUID> entry = it.next();
@@ -147,23 +176,43 @@ public class WarAndAudioManager implements Listener {
                 if (botFac != null && pFac != null && fm.isAtWar(pFac, botFac)) nearbyWarEnemies++;
             }
 
-            if (mutedPlayers.contains(p.getUniqueId())) { stopMusic(p); continue; }
-            if (nearBoss) playTrack(p, "boss");
-            else if (nearbyWarEnemies >= 3) playTrack(p, "war");
+            if (mutedPlayers.contains(p.getUniqueId())) {
+                previewUntil.remove(p.getUniqueId());
+                stopMusic(p);
+                continue;
+            }
+
+            Long previewEnd = previewUntil.get(p.getUniqueId());
+            if (previewEnd != null && now < previewEnd && !nearBoss && nearbyWarEnemies < 3) {
+                continue; // let manual audio test finish cleanly
+            }
+            previewUntil.remove(p.getUniqueId());
+
+            if (nearBoss) playTrack(p, "boss", now);
+            else if (nearbyWarEnemies >= 3) playTrack(p, "war", now);
             else stopMusic(p);
         }
     }
 
-    private void playTrack(Player p, String track) {
-        if (track.equals(playingTrack.get(p.getUniqueId()))) return;
+    private void playTrack(Player p, String track, long now) {
+        UUID id = p.getUniqueId();
+        String current = playingTrack.get(id);
+        long loopMs = track.equals("boss") ? BOSS_LOOP_MS : WAR_LOOP_MS;
+        long started = trackStartedAt.getOrDefault(id, 0L);
+
+        if (track.equals(current) && (now - started) < loopMs) return;
+
         stopMusic(p);
         p.stopSound(SoundCategory.MUSIC);
         p.playSound(track.equals("boss") ? BOSS_THEME : WAR_THEME);
-        playingTrack.put(p.getUniqueId(), track);
+        playingTrack.put(id, track);
+        trackStartedAt.put(id, now);
     }
 
     private void stopMusic(Player p) {
-        String current = playingTrack.remove(p.getUniqueId());
+        UUID id = p.getUniqueId();
+        trackStartedAt.remove(id);
+        String current = playingTrack.remove(id);
         if (current != null) p.stopSound(current.equals("boss") ? BOSS_THEME : WAR_THEME);
     }
 
@@ -210,6 +259,7 @@ public class WarAndAudioManager implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
+        previewUntil.remove(e.getPlayer().getUniqueId());
         stopMusic(e.getPlayer());
         for (BossBar bar : activeBossBars.values()) bar.removePlayer(e.getPlayer());
     }
