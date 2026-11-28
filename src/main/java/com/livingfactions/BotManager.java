@@ -27,6 +27,7 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
@@ -302,8 +303,7 @@ public class BotManager implements Listener {
         int count = 4 + mine.tier().ordinal();
         List<BotEntry> list = factionBots.computeIfAbsent(mine.name.toLowerCase(Locale.ROOT), k -> new ArrayList<>());
         for (int i = 0; i < count; i++) {
-            Location spawn = general.getLocation().clone().add((i - count / 2.0) * 1.4, 0, -2);
-            spawn.setY(spawn.getWorld().getHighestBlockYAt(spawn) + 1);
+            Location spawn = findSafeStandLocation(general.getLocation().clone().add((i - count / 2.0) * 1.4, 0, -2));
             CombatStyle st = (i == 0) ? CombatStyle.AXE_BREAKER : (i % 3 == 0 ? CombatStyle.ARCHER : CombatStyle.SWORDSMAN);
             BotEntry soldier = spawnRoleNpc(mine, BotRole.RAIDER, GuardDuty.PATROL, st, spawn, i, false, true);
             if (soldier != null) {
@@ -330,7 +330,7 @@ public class BotManager implements Listener {
         if (cd > 0) return "Mission on cooldown (" + (cd / 1000L + 1) + "s).";
         missionCooldown.put(general.getUniqueId(), System.currentTimeMillis() + 120_000L);
 
-        int durTicks = 2400; // 2 minutes
+        int durTicks = 2400;
         general.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, durTicks, 0, false, false));
         general.addPotionEffect(new PotionEffect(PotionEffectType.SPEED, durTicks, 1, false, false));
         general.playSound(general.getLocation(), Sound.ENTITY_WITCH_DRINK, 1.0f, 1.1f);
@@ -338,8 +338,7 @@ public class BotManager implements Listener {
 
         List<BotEntry> list = factionBots.computeIfAbsent(mine.name.toLowerCase(Locale.ROOT), k -> new ArrayList<>());
         for (int i = 0; i < 3; i++) {
-            Location spawn = general.getLocation().clone().add((i - 1) * 1.5, 0, -2);
-            spawn.setY(spawn.getWorld().getHighestBlockYAt(spawn) + 1);
+            Location spawn = findSafeStandLocation(general.getLocation().clone().add((i - 1) * 1.5, 0, -2));
             BotEntry ghost = spawnRoleNpc(mine, BotRole.STEALTH, GuardDuty.PATROL, CombatStyle.SWORDSMAN, spawn, i, false, true);
             if (ghost != null) {
                 ghost.raidTargetFaction = target.name;
@@ -358,7 +357,7 @@ public class BotManager implements Listener {
         return null;
     }
 
-    // --------------------------------------------------------- Combat & Boss Tick (0.5s)
+    // --------------------------------------------------------- Combat, Water Escape & Boss Tick (0.5s)
 
     private void tickCombatAndBosses() {
         long now = System.currentTimeMillis();
@@ -373,21 +372,25 @@ public class BotManager implements Listener {
                     continue;
                 }
                 LivingEntity le = b.entity();
-                if (le == null || !b.isCombatant()) continue;
+                if (le == null) continue;
+
+                // Rescue any NPC from water/fountains immediately!
+                if (!b.isShopNpc() && (le.isInWater() || le.getEyeLocation().getBlock().isLiquid())) {
+                    rescueFromWater(b, le);
+                }
+
+                if (!b.isCombatant()) continue;
 
                 if (b.shieldingUntilMs > 0 && now >= b.shieldingUntilMs) {
                     b.shieldingUntilMs = 0L;
                     le.clearActiveItem();
                 }
 
-                // Player-commanded Mission Squads follow commander unless actively fighting
                 if (b.missionCommanderId != null) {
                     Player cmd = Bukkit.getPlayer(b.missionCommanderId);
                     if (b.role == BotRole.STEALTH && cmd != null && cmd.isOnline() && cmd.getWorld().equals(le.getWorld())) {
-                        if (le.getLocation().distanceSquared(cmd.getLocation()) > 16.0) {
-                            navigate(b, cmd.getLocation(), 1.25f);
-                        }
-                        continue; // Stealth squad stays quiet until spotted/attacked
+                        if (le.getLocation().distanceSquared(cmd.getLocation()) > 16.0) navigate(b, cmd.getLocation(), 1.25f);
+                        continue;
                     }
                     LivingEntity enemy = findBestCombatTarget(b, le, 26.0);
                     if (enemy != null) runPvpCombatAi(b, le, enemy, now);
@@ -407,6 +410,17 @@ public class BotManager implements Listener {
 
         for (BossState bs : new ArrayList<>(bossByFaction.values())) tickBossAi(bs, now);
         tickActiveRaids(now);
+    }
+
+    private void rescueFromWater(BotEntry b, LivingEntity le) {
+        Location home = b.faction.home();
+        Vector push = new Vector(0, 0.38, 0);
+        if (home != null && home.getWorld().equals(le.getWorld())) {
+            Vector toHome = home.toVector().subtract(le.getLocation().toVector()).setY(0);
+            if (toHome.lengthSquared() > 0.2) push.add(toHome.normalize().multiply(0.28));
+        }
+        le.setVelocity(push);
+        le.setRemainingAir(le.getMaximumAir());
     }
 
     private void runPvpCombatAi(BotEntry b, LivingEntity le, LivingEntity target, long now) {
@@ -443,6 +457,9 @@ public class BotManager implements Listener {
         if (b.holdingRanged) swapWeapon(b, le, false);
         if (isTowerDuty(b.duty) && dist > 6.5) return;
 
+        // Avoid running into Creeper faces in melee (let Archers snipe them)
+        if (target instanceof Creeper && dist <= 4.5) return;
+
         float speed = switch (b.faction.tier()) {
             case POOR -> 1.05f;
             case SETTLER -> 1.12f;
@@ -469,6 +486,7 @@ public class BotManager implements Listener {
     private void tickBossAi(BossState bs, long now) {
         LivingEntity le = bs.entry.entity();
         if (le == null) return;
+        if (le.isInWater()) rescueFromWater(bs.entry, le);
         bs.adds.removeIf(add -> add.entity() == null);
 
         double hpRatio = le.getHealth() / Math.max(1.0, getMaxHp(le));
@@ -538,8 +556,7 @@ public class BotManager implements Listener {
     private void spawnRoyalAdds(BossState bs, Location origin, int count) {
         List<BotEntry> list = factionBots.computeIfAbsent(bs.faction.name.toLowerCase(Locale.ROOT), k -> new ArrayList<>());
         for (int i = 0; i < count; i++) {
-            Location loc = origin.clone().add((i == 0 ? -3 : 3), 0, 2);
-            loc.setY(loc.getWorld().getHighestBlockYAt(loc) + 1);
+            Location loc = findSafeStandLocation(origin.clone().add((i == 0 ? -3 : 3), 0, 2));
             BotEntry add = spawnRoleNpc(bs.faction, BotRole.GUARD, GuardDuty.ROYAL_ADD,
                     i == 0 ? CombatStyle.AXE_BREAKER : CombatStyle.SWORDSMAN, loc, i, true, false);
             if (add != null) { bs.adds.add(add); list.add(add); }
@@ -662,31 +679,73 @@ public class BotManager implements Listener {
         int r = BaseBuilder.radius(f.tier());
         int wallH = switch (f.tier()) { case POOR -> 4; case SETTLER -> 6; case RICH -> 8; case EMPIRE -> 11; };
         int towerTopY = home.getBlockY() + wallH + (f.tier() == WealthTier.POOR ? 3 : 6);
+        Location raw;
         if (role == BotRole.GUARD) {
-            return switch (duty) {
-                case GATE_N -> home.clone().add(0, 1, -(r - 2));
-                case GATE_S -> home.clone().add(0, 1, +(r - 2));
-                case GATE_W -> home.clone().add(-(r - 2), 1, 0);
-                case GATE_E -> home.clone().add(+(r - 2), 1, 0);
-                case TOWER_NW -> new Location(home.getWorld(), home.getX() - r + 1.5, towerTopY, home.getZ() - r + 1.5);
-                case TOWER_NE -> new Location(home.getWorld(), home.getX() + r - 1.5, towerTopY, home.getZ() - r + 1.5);
-                case TOWER_SW -> new Location(home.getWorld(), home.getX() - r + 1.5, towerTopY, home.getZ() + r - 1.5);
-                case TOWER_SE -> new Location(home.getWorld(), home.getX() + r - 1.5, towerTopY, home.getZ() + r - 1.5);
+            raw = switch (duty) {
+                case GATE_N -> home.clone().add(0, 1, -(r - 3));
+                case GATE_S -> home.clone().add(0, 1, +(r - 3));
+                case GATE_W -> home.clone().add(-(r - 3), 1, 0);
+                case GATE_E -> home.clone().add(+(r - 3), 1, 0);
+                case TOWER_NW -> new Location(home.getWorld(), home.getX() - r + 2.5, towerTopY, home.getZ() - r + 2.5);
+                case TOWER_NE -> new Location(home.getWorld(), home.getX() + r - 2.5, towerTopY, home.getZ() - r + 2.5);
+                case TOWER_SW -> new Location(home.getWorld(), home.getX() - r + 2.5, towerTopY, home.getZ() + r - 2.5);
+                case TOWER_SE -> new Location(home.getWorld(), home.getX() + r - 2.5, towerTopY, home.getZ() + r - 2.5);
                 default -> home.clone().add(rng.nextInt(14) - 7, 1, rng.nextInt(14) - 7);
             };
-        }
-        if (role == BotRole.SCOUT) {
+        } else if (role == BotRole.SCOUT) {
             double a = rng.nextDouble() * Math.PI * 2;
-            Location s = home.clone().add(Math.cos(a) * (r + 10 + rng.nextInt(25)), 0, Math.sin(a) * (r + 10 + rng.nextInt(25)));
-            s.setY(s.getWorld().getHighestBlockYAt(s) + 1);
-            return s;
+            raw = home.clone().add(Math.cos(a) * (r + 10 + rng.nextInt(25)), 0, Math.sin(a) * (r + 10 + rng.nextInt(25)));
+            raw.setY(raw.getWorld().getHighestBlockYAt(raw, HeightMap.MOTION_BLOCKING_NO_LEAVES) + 1);
+        } else if (role == BotRole.GATHERER) {
+            raw = Optional.ofNullable(BaseBuilder.getLumberYardLocation(f)).orElse(home).clone().add(rng.nextInt(4) - 2, 0, rng.nextInt(4) - 2);
+        } else if (role == BotRole.MINER) {
+            raw = Optional.ofNullable(BaseBuilder.getMineLocation(f)).orElse(home).clone().add(rng.nextInt(4) - 2, 0, rng.nextInt(4) - 2);
+        } else {
+            List<Location> hangouts = BaseBuilder.getCivilianHangouts(f);
+            raw = hangouts.isEmpty() ? home.clone() : hangouts.get(rng.nextInt(hangouts.size())).clone();
+            raw.setY(home.getY() + 1);
         }
-        if (role == BotRole.GATHERER) return Optional.ofNullable(BaseBuilder.getLumberYardLocation(f)).orElse(home).clone().add(rng.nextInt(4) - 2, 0, rng.nextInt(4) - 2);
-        if (role == BotRole.MINER) return Optional.ofNullable(BaseBuilder.getMineLocation(f)).orElse(home).clone().add(rng.nextInt(4) - 2, 0, rng.nextInt(4) - 2);
-        List<Location> hangouts = BaseBuilder.getCivilianHangouts(f);
-        Location c = hangouts.isEmpty() ? home.clone() : hangouts.get(rng.nextInt(hangouts.size())).clone();
-        c.setY(home.getY() + 1);
-        return c;
+        return findSafeStandLocation(raw);
+    }
+
+    /**
+     * Prevents NPCs from ever spawning or teleporting inside walls, roofs, water, or underground.
+     */
+    private Location findSafeStandLocation(Location raw) {
+        if (raw == null || raw.getWorld() == null) return raw;
+        World w = raw.getWorld();
+        int bx = raw.getBlockX(), by = raw.getBlockY(), bz = raw.getBlockZ();
+
+        for (int dy = 0; dy <= 10; dy++) {
+            for (int r = 0; r <= 2; r++) {
+                for (int dx = -r; dx <= r; dx++) {
+                    for (int dz = -r; dz <= r; dz++) {
+                        int y = by + dy;
+                        if (isStandable(w, bx + dx, y, bz + dz)) {
+                            return new Location(w, bx + dx + 0.5, y, bz + dz + 0.5, raw.getYaw(), raw.getPitch());
+                        }
+                        if (dy > 0 && dy <= 4 && isStandable(w, bx + dx, by - dy, bz + dz)) {
+                            return new Location(w, bx + dx + 0.5, by - dy, bz + dz + 0.5, raw.getYaw(), raw.getPitch());
+                        }
+                    }
+                }
+            }
+        }
+
+        int topY = w.getHighestBlockYAt(bx, bz, HeightMap.MOTION_BLOCKING_NO_LEAVES);
+        if (!w.getBlockAt(bx, topY, bz).isLiquid()) {
+            return new Location(w, bx + 0.5, topY + 1, bz + 0.5, raw.getYaw(), raw.getPitch());
+        }
+        return raw;
+    }
+
+    private boolean isStandable(World w, int x, int y, int z) {
+        Block floor = w.getBlockAt(x, y - 1, z);
+        Block feet = w.getBlockAt(x, y, z);
+        Block head = w.getBlockAt(x, y + 1, z);
+        return floor.getType().isSolid() && !floor.isLiquid()
+                && feet.isPassable() && !feet.isLiquid()
+                && head.isPassable() && !head.isLiquid();
     }
 
     private void tickKingdomNpc(BotEntry b, Faction f, Location home, long now, boolean night, boolean alarmActive, SquadOrder order, int followIndex) {
@@ -728,8 +787,7 @@ public class BotManager implements Listener {
                     Vector behind = cmd.getLocation().getDirection().setY(0).normalize();
                     double cos = Math.cos(angle), sin = Math.sin(angle);
                     Vector offset = new Vector(behind.getX() * cos - behind.getZ() * sin, 0, behind.getX() * sin + behind.getZ() * cos).multiply(3.2 + (followIndex / 2));
-                    Location form = cmd.getLocation().clone().add(offset);
-                    form.setY(form.getWorld().getHighestBlockYAt(form) + 1);
+                    Location form = findSafeStandLocation(cmd.getLocation().clone().add(offset));
                     if (le.getLocation().distanceSquared(form) > 9.0) navigate(b, form, 1.22f);
                     return;
                 }
@@ -780,8 +838,7 @@ public class BotManager implements Listener {
         } else if (b.role == BotRole.SCOUT && rng.nextInt(3) == 0) {
             int r = BaseBuilder.radius(f.tier());
             double a = rng.nextDouble() * Math.PI * 2;
-            Location dest = home.clone().add(Math.cos(a) * (r + 8 + rng.nextInt(40)), 0, Math.sin(a) * (r + 8 + rng.nextInt(40)));
-            dest.setY(dest.getWorld().getHighestBlockYAt(dest) + 1);
+            Location dest = findSafeStandLocation(home.clone().add(Math.cos(a) * (r + 10 + rng.nextInt(35)), 0, Math.sin(a) * (r + 10 + rng.nextInt(35))));
             navigate(b, dest, 1.08f);
         }
         checkStuckRecovery(b, le, now);
@@ -886,10 +943,7 @@ public class BotManager implements Listener {
     private void tickDiplomacyAndThreatDecay() {
         long now = System.currentTimeMillis();
         for (Map<UUID, Integer> m : threatScores.values()) {
-            m.entrySet().removeIf(e -> {
-                e.setValue(e.getValue() - 6);
-                return e.getValue() <= 0;
-            });
+            m.entrySet().removeIf(e -> { e.setValue(e.getValue() - 6); return e.getValue() <= 0; });
         }
         activeRaids.values().removeIf(r -> r.finished);
 
@@ -899,7 +953,6 @@ public class BotManager implements Listener {
         List<Faction> all = new ArrayList<>(fm.all());
         if (all.size() < 2) return;
 
-        // AI Peace Treaties
         for (Faction a : all) {
             for (String enemyName : new ArrayList<>(a.wars)) {
                 Faction b = fm.get(enemyName);
@@ -917,7 +970,6 @@ public class BotManager implements Listener {
             }
         }
 
-        // Occasional AI Alliance Formation
         if (rng.nextInt(4) == 0) {
             Collections.shuffle(all, rng);
             for (int i = 0; i < all.size() - 1; i++) {
@@ -931,7 +983,6 @@ public class BotManager implements Listener {
             }
         }
 
-        // Occasional AI War Declaration (cap 2)
         int activeWars = 0;
         for (Faction f : all) activeWars += f.wars.size();
         if (activeWars / 2 < 2 && rng.nextInt(3) == 0) {
@@ -968,15 +1019,13 @@ public class BotManager implements Listener {
         if (isAnyPlayerNear(def.home(), 170)) {
             int defR = BaseBuilder.radius(def.tier());
             double angle = rng.nextDouble() * Math.PI * 2;
-            Location staging = def.home().clone().add(Math.cos(angle) * (defR + 14), 0, Math.sin(angle) * (defR + 14));
-            staging.setY(staging.getWorld().getHighestBlockYAt(staging) + 1);
+            Location staging = findSafeStandLocation(def.home().clone().add(Math.cos(angle) * (defR + 14), 0, Math.sin(angle) * (defR + 14)));
 
             RaidState raid = new RaidState(atk.name, def.name, now);
             List<BotEntry> list = factionBots.computeIfAbsent(atk.name.toLowerCase(Locale.ROOT), k -> new ArrayList<>());
             int size = 3 + atk.tier().ordinal();
             for (int i = 0; i < size; i++) {
-                Location spawn = staging.clone().add(rng.nextInt(5) - 2, 0, rng.nextInt(5) - 2);
-                spawn.setY(spawn.getWorld().getHighestBlockYAt(spawn) + 1);
+                Location spawn = findSafeStandLocation(staging.clone().add(rng.nextInt(5) - 2, 0, rng.nextInt(5) - 2));
                 CombatStyle st = (i == 0) ? CombatStyle.AXE_BREAKER : (i == 1 ? CombatStyle.ARCHER : CombatStyle.SWORDSMAN);
                 BotEntry r = spawnRoleNpc(atk, BotRole.RAIDER, GuardDuty.PATROL, st, spawn, i, false, true);
                 if (r != null) {
@@ -1024,11 +1073,14 @@ public class BotManager implements Listener {
         activeRaids.clear();
     }
 
-    // --------------------------------------------------------- Spawning & Gear (Clean Names & Unprotected Combatants)
+    // --------------------------------------------------------- Spawning & Gear
 
     private BotEntry spawnRoleNpc(Faction f, BotRole role, GuardDuty duty, CombatStyle style,
-                                  Location loc, int index, boolean isBossAdd, boolean isRaider) {
-        if (loc == null || loc.getWorld() == null) return null;
+                                  Location rawLoc, int index, boolean isBossAdd, boolean isRaider) {
+        if (rawLoc == null || rawLoc.getWorld() == null) return null;
+        Location loc = (role == BotRole.TRADER || role == BotRole.WITCH || role == BotRole.REALTOR)
+                ? rawLoc : findSafeStandLocation(rawLoc);
+
         String display = switch (role) {
             case GUARD -> isBossAdd ? "§c[" + f.name + "] §6Royal Guard"
                     : (isTowerDuty(duty) ? "§7[" + f.name + "] §bTower Archer" : "§7[" + f.name + "] §fGuard");
@@ -1260,8 +1312,9 @@ public class BotManager implements Listener {
 
     // --------------------------------------------------------- Bosses
 
-    public LivingEntity spawnBoss(Faction f, Location loc, Player challenger) {
+    public LivingEntity spawnBoss(Faction f, Location rawLoc, Player challenger) {
         removeBoss(f);
+        Location loc = findSafeStandLocation(rawLoc);
         String title = "§6§l[BOSS] §c" + f.leaderName;
         NPC npc = null;
         LivingEntity le = null;
@@ -1360,9 +1413,7 @@ public class BotManager implements Listener {
             if (++b.stuckStrikes < 3) le.setVelocity(new Vector((rng.nextDouble() - 0.5) * 0.4, 0.42, (rng.nextDouble() - 0.5) * 0.4));
             else {
                 b.stuckStrikes = 0;
-                Location safe = b.anchor.clone();
-                safe.setY(safe.getWorld().getHighestBlockYAt(safe) + 1);
-                le.teleport(safe);
+                le.teleport(findSafeStandLocation(b.anchor));
             }
         }
     }
@@ -1377,14 +1428,24 @@ public class BotManager implements Listener {
 
         for (Entity e : from.getWorld().getNearbyEntities(from, range, 16, range)) {
             if (!(e instanceof LivingEntity candidate) || candidate.isDead() || candidate.equals(le)) continue;
+
             if (e instanceof Player p) {
                 if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
                 Faction pf = fm.getPlayerFaction(p.getUniqueId());
-                if (pf == f || fm.isAllied(f, pf)) continue; // NEVER attack own faction or allies!
-                if (kmm != null && kmm.isStealthActive(p) && from.distanceSquared(p.getLocation()) > 36.0) continue; // invisible until 6 blocks
+                if (pf == f || fm.isAllied(f, pf)) continue;
+                if (kmm != null && kmm.isStealthActive(p) && from.distanceSquared(p.getLocation()) > 36.0) continue;
                 boolean wanted = getThreat(f, p.getUniqueId()) >= 50;
                 if (fm.isAtWar(f, pf) || p.getUniqueId().equals(aggroId) || wanted) {
                     double d = e.getLocation().distanceSquared(from);
+                    if (d < best) { best = d; bestEnt = candidate; }
+                }
+            } else if (!entityLookup.containsKey(e.getUniqueId()) && !bossByEntity.containsKey(e.getUniqueId())) {
+                // Protect the kingdom from hostile vanilla Monsters & Phantoms!
+                if (e instanceof Monster || e instanceof Phantom) {
+                    if (e instanceof Creeper && b.style != CombatStyle.ARCHER && from.distanceSquared(e.getLocation()) <= 36.0) {
+                        continue;
+                    }
+                    double d = e.getLocation().distanceSquared(from) + 12.0; // slight priority to enemy faction threats first
                     if (d < best) { best = d; bestEnt = candidate; }
                 }
             } else {
@@ -1509,6 +1570,18 @@ public class BotManager implements Listener {
         if (targetEntry == null) return;
         if (targetEntry.isShopNpc()) { e.setCancelled(true); return; }
 
+        // Protect NPCs from drowning, wall suffocation, wither roses, fall damage, berries, cramming
+        DamageCause c = e.getCause();
+        if (c == DamageCause.DROWNING || c == DamageCause.SUFFOCATION || c == DamageCause.WITHER
+                || c == DamageCause.FALL || c == DamageCause.CONTACT || c == DamageCause.CRAMMING
+                || c == DamageCause.HOT_FLOOR || c == DamageCause.FREEZE) {
+            e.setCancelled(true);
+            if (c == DamageCause.WITHER) le.removePotionEffect(PotionEffectType.WITHER);
+            if (c == DamageCause.SUFFOCATION) le.teleport(findSafeStandLocation(le.getLocation()));
+            if (c == DamageCause.DROWNING) rescueFromWater(targetEntry, le);
+            return;
+        }
+
         if (targetEntry.shieldingUntilMs > System.currentTimeMillis()) {
             e.setDamage(e.getDamage() * 0.45);
             le.getWorld().playSound(le.getLocation(), Sound.ITEM_SHIELD_BLOCK, 0.9f, 1.0f);
@@ -1541,12 +1614,24 @@ public class BotManager implements Listener {
             }
         }
 
+        // If a Monster attacks a non-combatant worker/citizen, flee toward Keep & rally nearby Guards!
+        BotEntry victimBot = entityLookup.get(e.getEntity().getUniqueId());
+        if (victimBot != null && !victimBot.isCombatant() && !victimBot.isShopNpc() && e.getDamager() instanceof LivingEntity monster
+                && !(monster instanceof Player) && !entityLookup.containsKey(monster.getUniqueId())) {
+            if (victimBot.faction.home() != null) navigate(victimBot, victimBot.faction.home(), 1.32f);
+            for (BotEntry guard : factionBots.getOrDefault(victimBot.faction.name.toLowerCase(Locale.ROOT), Collections.emptyList())) {
+                if (guard.isCombatant() && guard.entity() != null && guard.entity().getLocation().distanceSquared(monster.getLocation()) <= 625.0) {
+                    setCombatChaseTarget(guard, monster, 1.2f);
+                }
+            }
+            return;
+        }
+
         Player attacker = null;
         if (e.getDamager() instanceof Player p) attacker = p;
         else if (e.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) attacker = p;
         if (attacker == null) return;
 
-        BotEntry victimBot = entityLookup.get(e.getEntity().getUniqueId());
         BossState victimBoss = bossByEntity.get(e.getEntity().getUniqueId());
         Faction fac = victimBot != null ? victimBot.faction : (victimBoss != null ? victimBoss.faction : null);
         if (fac == null) return;
@@ -1554,7 +1639,6 @@ public class BotManager implements Listener {
 
         Faction atkFac = fm.getPlayerFaction(attacker.getUniqueId());
         if (atkFac == fac || fm.isAllied(atkFac, fac)) {
-            // Friendly fire on normal bot: takes damage, never fights back, ONLY heals!
             if (victimBoss == null && victimBot != null && e.getEntity() instanceof LivingEntity le) {
                 cancelNavigation(victimBot);
                 long now = System.currentTimeMillis();
@@ -1578,8 +1662,7 @@ public class BotManager implements Listener {
         BotEntry b = entityLookup.get(shooterId);
         if (b == null) { BossState bs = bossByEntity.get(shooterId); if (bs != null) b = bs.entry; }
         if (b == null || b.entity() == null) return;
-        Location land = e.getEntity().getLocation().clone();
-        land.setY(Math.max(land.getY(), land.getWorld().getHighestBlockYAt(land) + 0.5));
+        Location land = findSafeStandLocation(e.getEntity().getLocation());
         b.entity().teleport(land);
         land.getWorld().spawnParticle(Particle.PORTAL, land.clone().add(0, 1, 0), 25, 0.4, 0.6, 0.4, 0.2);
     }
@@ -1587,7 +1670,7 @@ public class BotManager implements Listener {
     @EventHandler
     public void onChestOpen(InventoryOpenEvent e) {
         if (!(e.getPlayer() instanceof Player p) || e.getInventory().getLocation() == null) return;
-        if (kmm != null && kmm.isStealthActive(p)) return; // Stealth handled quietly in KingdomMechanicsManager
+        if (kmm != null && kmm.isStealthActive(p)) return;
         Faction f = fm.getFactionAt(e.getInventory().getLocation());
         if (f == null || f.home() == null) return;
         int r = BaseBuilder.radius(f.tier()) + 4;
