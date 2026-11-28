@@ -114,7 +114,7 @@ public class BotManager implements Listener {
         final BotEntry entry;
         final List<BotEntry> adds = new ArrayList<>();
         int phase = 1;
-        long lastLeapMs = 0L, leapLandCheckAtMs = 0L, lastBarrageMs = 0L;
+        long lastLeapMs = 0L, leapLandCheckAtMs = 0L, lastBarrageMs = 0L, lastWindMs = 0L;
         boolean leapPendingSlam = false, phase2Triggered = false, phase3Triggered = false;
 
         BossState(Faction faction, BotEntry entry) {
@@ -285,6 +285,13 @@ public class BotManager implements Listener {
         String key = f.name.toLowerCase(Locale.ROOT);
         aggroUntil.put(key, System.currentTimeMillis() + 65_000L);
         aggroTarget.put(key, p.getUniqueId());
+    }
+
+    /** True for any LivingFactions bot/boss or any Citizens NPC (Citizens player NPCs are Player instances). */
+    private boolean isNpcActor(Entity e) {
+        return e != null && (entityLookup.containsKey(e.getUniqueId())
+                || bossByEntity.containsKey(e.getUniqueId())
+                || e.hasMetadata("NPC"));
     }
 
     // --------------------------------------------------------- General+ Army & Stealth Missions
@@ -497,6 +504,7 @@ public class BotManager implements Listener {
             le.getWorld().spawnParticle(Particle.FLAME, le.getLocation().add(0, 1, 0), 35, 1.0, 1.0, 1.0, 0.08);
             broadcastNearby(le.getLocation(), 40,
                     Component.text("🔥 " + bs.faction.leaderName + " roared in rage and summoned Royal Guards!", NamedTextColor.GOLD, TextDecoration.BOLD));
+            swapBossToMace(bs, le);
             spawnRoyalAdds(bs, le.getLocation(), 2);
         }
         if (!bs.phase3Triggered && hpRatio <= 0.30) {
@@ -520,13 +528,20 @@ public class BotManager implements Listener {
         if (target == null) return;
         double dist = le.getLocation().distance(target.getLocation());
 
-        if (bs.phase >= 2 && !bs.leapPendingSlam && dist >= 6.0 && dist <= 18.0 && (now - bs.lastLeapMs) >= 11_000L) {
+        long leapCooldown = bs.phase >= 3 ? 7_500L : 11_000L;
+        if (bs.phase >= 2 && !bs.leapPendingSlam && dist >= 6.0 && dist <= 18.0 && (now - bs.lastLeapMs) >= leapCooldown) {
             bs.lastLeapMs = now;
             bs.leapPendingSlam = true;
             bs.leapLandCheckAtMs = now + 550L;
             Vector dash = target.getLocation().toVector().subtract(le.getLocation().toVector()).setY(0).normalize().multiply(0.95).setY(0.62);
             le.setVelocity(dash);
-            le.getWorld().playSound(le.getLocation(), Sound.ENTITY_ENDER_PEARL_THROW, 1.0f, 0.6f);
+            le.getWorld().spawnParticle(Particle.CLOUD, le.getLocation(), 25, 0.5, 0.1, 0.5, 0.15);
+            le.getWorld().playSound(le.getLocation(), Sound.ENTITY_WIND_CHARGE_THROW, 1.2f, 0.7f);
+            return;
+        }
+        if (bs.phase == 3 && dist >= 4.0 && dist <= 16.0 && (now - bs.lastWindMs) >= 9_000L && le.hasLineOfSight(target)) {
+            bs.lastWindMs = now;
+            fireWindChargeVolley(le, target);
             return;
         }
         if (bs.phase == 3 && dist >= 7.0 && dist <= 26.0 && (now - bs.lastBarrageMs) >= 7_000L && le.hasLineOfSight(target)) {
@@ -536,15 +551,55 @@ public class BotManager implements Listener {
         runPvpCombatAi(bs.entry, le, target, now);
     }
 
+    /** Rich/Empire bosses swap their axe for an enchanted Mace when they enter phase 2. */
+    private void swapBossToMace(BossState bs, LivingEntity le) {
+        if (bs.faction.tier().ordinal() < WealthTier.RICH.ordinal()) return;
+        ItemStack mace = new ItemStack(Material.MACE);
+        mace.addUnsafeEnchantment(Enchantment.DENSITY, 4);
+        mace.addUnsafeEnchantment(Enchantment.BREACH, 3);
+        mace.addUnsafeEnchantment(Enchantment.WIND_BURST, 2);
+        bs.entry.meleeWeapon = mace;
+        bs.entry.holdingRanged = false;
+        setEquipmentSlot(bs.entry, EquipmentSlot.HAND, mace);
+        le.getWorld().playSound(le.getLocation(), Sound.ITEM_MACE_SMASH_AIR, 1.0f, 0.9f);
+    }
+
+    /** Phase 3: three wind charges that fling the challenger around. */
+    private void fireWindChargeVolley(LivingEntity le, LivingEntity target) {
+        Location eye = le.getEyeLocation();
+        Vector base = target.getLocation().add(0, 1.0, 0).toVector().subtract(eye.toVector());
+        if (base.lengthSquared() < 0.01) return;
+        base.normalize();
+        for (int i = -1; i <= 1; i++) {
+            double yaw = i * 0.2;
+            double cos = Math.cos(yaw), sin = Math.sin(yaw);
+            Vector dir = new Vector(base.getX() * cos - base.getZ() * sin, base.getY(), base.getX() * sin + base.getZ() * cos)
+                    .normalize().multiply(1.4);
+            le.launchProjectile(WindCharge.class, dir);
+        }
+        le.getWorld().playSound(eye, Sound.ENTITY_WIND_CHARGE_THROW, 1.2f, 0.8f);
+    }
+
     private void performSeismicSlamImpact(BossState bs, LivingEntity le) {
         Location center = le.getLocation();
-        center.getWorld().spawnParticle(Particle.EXPLOSION, center, 3, 0.5, 0.2, 0.5, 0.0);
-        center.getWorld().spawnParticle(Particle.FLAME, center, 40, 2.5, 0.3, 2.5, 0.1);
-        center.getWorld().playSound(center, Sound.ENTITY_GENERIC_EXPLODE, 1.1f, 0.9f);
+        World w = center.getWorld();
+        w.spawnParticle(Particle.EXPLOSION, center, 3, 0.5, 0.2, 0.5, 0.0);
+        w.spawnParticle(Particle.FLAME, center, 40, 2.5, 0.3, 2.5, 0.1);
+        for (int i = 0; i < 24; i++) {
+            double a = i * Math.PI / 12.0;
+            w.spawnParticle(Particle.CLOUD, center.clone().add(Math.cos(a) * 4.5, 0.2, Math.sin(a) * 4.5), 2, 0.1, 0.05, 0.1, 0.02);
+        }
+        w.playSound(center, Sound.ENTITY_GENERIC_EXPLODE, 1.1f, 0.9f);
+        w.playSound(center, Sound.ITEM_MACE_SMASH_GROUND, 1.2f, 0.8f);
         double dmg = 4.5 + bs.faction.tier().ordinal() * 1.8;
 
-        for (Entity e : center.getWorld().getNearbyEntities(center, 5.5, 3.5, 5.5)) {
-            if (e instanceof Player p && p.getGameMode() != GameMode.CREATIVE && p.getGameMode() != GameMode.SPECTATOR) {
+        for (Entity e : w.getNearbyEntities(center, 5.5, 3.5, 5.5)) {
+            if (e instanceof Player p && !isNpcActor(p)
+                    && p.getGameMode() != GameMode.CREATIVE && p.getGameMode() != GameMode.SPECTATOR) {
+                if (p.isBlocking()) { // mace smash disables shields
+                    p.clearActiveItem();
+                    p.setCooldown(Material.SHIELD, 100);
+                }
                 p.damage(dmg, le);
                 Vector kb = p.getLocation().toVector().subtract(center.toVector()).setY(0);
                 if (kb.lengthSquared() < 0.01) kb = new Vector(1, 0, 0);
@@ -581,6 +636,7 @@ public class BotManager implements Listener {
             bots.removeIf(b -> {
                 if (b.entity() == null) {
                     if (b.citizensNpc != null) b.citizensNpc.destroy();
+                    entityLookup.values().remove(b);
                     return true;
                 }
                 return false;
@@ -781,7 +837,8 @@ public class BotManager implements Listener {
         if (b.isCombatant() && !b.isBossAdd) {
             if (order == SquadOrder.HOLD) { cancelNavigation(b); return; }
             if (order == SquadOrder.FOLLOW) {
-                Player cmd = Bukkit.getPlayer(squadCommanders.get(f.name.toLowerCase(Locale.ROOT)));
+                UUID cmdId = squadCommanders.get(f.name.toLowerCase(Locale.ROOT));
+                Player cmd = cmdId == null ? null : Bukkit.getPlayer(cmdId);
                 if (cmd != null && cmd.isOnline() && cmd.getWorld().equals(le.getWorld()) && followIndex < 6) {
                     double angle = Math.toRadians(135 + followIndex * 22);
                     Vector behind = cmd.getLocation().getDirection().setY(0).normalize();
@@ -946,6 +1003,7 @@ public class BotManager implements Listener {
             m.entrySet().removeIf(e -> { e.setValue(e.getValue() - 6); return e.getValue() <= 0; });
         }
         activeRaids.values().removeIf(r -> r.finished);
+        trackedPearls.keySet().removeIf(id -> Bukkit.getEntity(id) == null);
 
         if (now - lastAiDiplomacyMs < 150_000L) return;
         lastAiDiplomacyMs = now;
@@ -958,7 +1016,8 @@ public class BotManager implements Listener {
                 Faction b = fm.get(enemyName);
                 if (b == null) continue;
                 String wk = warKey(a.name, b.name);
-                long started = warStartedAt.getOrDefault(wk, now);
+                warStartedAt.putIfAbsent(wk, now); // wars that survived a restart start their clock now
+                long started = warStartedAt.get(wk);
                 int casualties = warCasualties.getOrDefault(wk, 0);
                 if (a.bot && b.bot && ((now - started) > 540_000L || casualties >= 18)) {
                     fm.makePeace(a, b);
@@ -1144,7 +1203,10 @@ public class BotManager implements Listener {
                 }
             }
         }
-        if (spawned == null) return null;
+        if (spawned == null) {
+            if (npc != null) npc.destroy(); // do not leak a failed Citizens NPC
+            return null;
+        }
 
         BotEntry entry = new BotEntry(f, role, duty, style, npc, mob, loc.clone(), isBossAdd, isRaider);
         equipRole(entry, spawned, index);
@@ -1335,7 +1397,10 @@ public class BotManager implements Listener {
                 le.setCustomNameVisible(true);
             }
         }
-        if (le == null) return null;
+        if (le == null) {
+            if (npc != null) npc.destroy();
+            return null;
+        }
 
         BotEntry bossEntry = new BotEntry(f, BotRole.GUARD, GuardDuty.ROYAL_ADD, CombatStyle.AXE_BREAKER, npc, npc == null ? le : null, loc, false, false);
         equipRole(bossEntry, le, 0);
@@ -1429,7 +1494,21 @@ public class BotManager implements Listener {
         for (Entity e : from.getWorld().getNearbyEntities(from, range, 16, range)) {
             if (!(e instanceof LivingEntity candidate) || candidate.isDead() || candidate.equals(le)) continue;
 
+            // Bots/bosses first: Citizens player NPCs are Player instances, so they must be checked
+            // before the Player branch or AI-vs-AI fights never trigger.
+            BotEntry otherBot = entityLookup.get(e.getUniqueId());
+            BossState otherBoss = bossByEntity.get(e.getUniqueId());
+            if (otherBot != null || otherBoss != null) {
+                Faction bf = otherBot != null ? (otherBot.isShopNpc() ? null : otherBot.faction) : otherBoss.faction;
+                if (bf != null && bf != f && !fm.isAllied(f, bf) && fm.isAtWar(f, bf)) {
+                    double d = e.getLocation().distanceSquared(from);
+                    if (d < best) { best = d; bestEnt = candidate; }
+                }
+                continue;
+            }
+
             if (e instanceof Player p) {
+                if (p.hasMetadata("NPC")) continue; // unrelated Citizens NPCs are never targets
                 if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
                 Faction pf = fm.getPlayerFaction(p.getUniqueId());
                 if (pf == f || fm.isAllied(f, pf)) continue;
@@ -1439,21 +1518,13 @@ public class BotManager implements Listener {
                     double d = e.getLocation().distanceSquared(from);
                     if (d < best) { best = d; bestEnt = candidate; }
                 }
-            } else if (!entityLookup.containsKey(e.getUniqueId()) && !bossByEntity.containsKey(e.getUniqueId())) {
+            } else if (e instanceof Monster || e instanceof Phantom) {
                 // Protect the kingdom from hostile vanilla Monsters & Phantoms!
-                if (e instanceof Monster || e instanceof Phantom) {
-                    if (e instanceof Creeper && b.style != CombatStyle.ARCHER && from.distanceSquared(e.getLocation()) <= 36.0) {
-                        continue;
-                    }
-                    double d = e.getLocation().distanceSquared(from) + 12.0; // slight priority to enemy faction threats first
-                    if (d < best) { best = d; bestEnt = candidate; }
+                if (e instanceof Creeper && b.style != CombatStyle.ARCHER && from.distanceSquared(e.getLocation()) <= 36.0) {
+                    continue;
                 }
-            } else {
-                Faction bf = getBotFaction(e);
-                if (bf != null && !fm.isAllied(f, bf) && fm.isAtWar(f, bf)) {
-                    double d = e.getLocation().distanceSquared(from);
-                    if (d < best) { best = d; bestEnt = candidate; }
-                }
+                double d = e.getLocation().distanceSquared(from) + 12.0; // slight priority to enemy faction threats first
+                if (d < best) { best = d; bestEnt = candidate; }
             }
         }
         return bestEnt;
@@ -1630,7 +1701,7 @@ public class BotManager implements Listener {
         Player attacker = null;
         if (e.getDamager() instanceof Player p) attacker = p;
         else if (e.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) attacker = p;
-        if (attacker == null) return;
+        if (attacker == null || isNpcActor(attacker)) return; // bot-vs-bot hits must not raise threat/alarms
 
         BossState victimBoss = bossByEntity.get(e.getEntity().getUniqueId());
         Faction fac = victimBot != null ? victimBot.faction : (victimBoss != null ? victimBoss.faction : null);
@@ -1689,7 +1760,8 @@ public class BotManager implements Listener {
         BotEntry b = entityLookup.remove(id);
         if (b != null) {
             Player killer = e.getEntity().getKiller();
-            if (killer != null) {
+            boolean counted = false;
+            if (killer != null && !isNpcActor(killer)) {
                 Faction kf = fm.getPlayerFaction(killer.getUniqueId());
                 if (kf != b.faction && !fm.isAllied(kf, b.faction)) {
                     addThreat(b.faction, killer, 40);
@@ -1698,8 +1770,14 @@ public class BotManager implements Listener {
                 if (kf != null && fm.isAtWar(kf, b.faction)) {
                     warCasualties.merge(warKey(kf.name, b.faction.name), 1, Integer::sum);
                 }
+            } else if (killer != null) {
+                BotEntry killerBot = entityLookup.get(killer.getUniqueId());
+                if (killerBot != null && killerBot.faction != b.faction) {
+                    warCasualties.merge(warKey(killerBot.faction.name, b.faction.name), 1, Integer::sum);
+                    counted = true;
+                }
             }
-            if (b.isRaider && b.raidTargetFaction != null) {
+            if (!counted && b.isRaider && b.raidTargetFaction != null) {
                 warCasualties.merge(warKey(b.faction.name, b.raidTargetFaction), 1, Integer::sum);
             }
             if (b.citizensNpc != null) Bukkit.getScheduler().runTaskLater(plugin, () -> b.citizensNpc.destroy(), 20L);
