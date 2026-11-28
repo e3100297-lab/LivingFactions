@@ -2,6 +2,7 @@ package com.livingfactions;
 
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
@@ -13,86 +14,89 @@ import org.bukkit.scheduler.BukkitTask;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
-import java.util.regex.Pattern;
 
 public class FactionManager {
 
     public enum WealthTier {
-        POOR("Poor", NamedTextColor.GRAY, 0, 15),
-        SETTLER("Settler", NamedTextColor.GREEN, 1000, 40),
-        RICH("Rich", NamedTextColor.GOLD, 5000, 100),
-        EMPIRE("Empire", NamedTextColor.LIGHT_PURPLE, 20000, 250);
+        POOR("Poor", NamedTextColor.GRAY, 0, 1.0, 20.0),
+        SETTLER("Settler", NamedTextColor.GREEN, 1500, 1.4, 30.0),
+        RICH("Rich", NamedTextColor.AQUA, 5000, 1.9, 44.0),
+        EMPIRE("Empire", NamedTextColor.GOLD, 15000, 2.6, 60.0);
 
         public final String display;
         public final NamedTextColor color;
-        public final double threshold;
-        public final double income;
+        public final double minTreasury;
+        public final double healthScale;
+        public final double baseArmor;
 
-        WealthTier(String display, NamedTextColor color, double threshold, double income) {
+        WealthTier(String display, NamedTextColor color, double minTreasury, double healthScale, double baseArmor) {
             this.display = display;
             this.color = color;
-            this.threshold = threshold;
-            this.income = income;
+            this.minTreasury = minTreasury;
+            this.healthScale = healthScale;
+            this.baseArmor = baseArmor;
         }
 
-        public static WealthTier of(double wealth) {
-            WealthTier result = POOR;
-            for (WealthTier t : values()) if (wealth >= t.threshold) result = t;
-            return result;
+        public static WealthTier from(double treasury) {
+            if (treasury >= EMPIRE.minTreasury) return EMPIRE;
+            if (treasury >= RICH.minTreasury) return RICH;
+            if (treasury >= SETTLER.minTreasury) return SETTLER;
+            return POOR;
         }
     }
 
     public static class Faction {
         public final String name;
-        public final boolean bot;
+        public boolean bot;
         public double treasury;
         public UUID leaderId;
         public String leaderName;
         public String skin;
-        public final Set<UUID> members = new LinkedHashSet<>();
-        public final Set<String> wars = new LinkedHashSet<>();
-        public final Set<String> claims = new LinkedHashSet<>();
+        public final Set<UUID> members = new HashSet<>();
+        public final Set<String> wars = new HashSet<>();
+        public final Set<String> claims = new HashSet<>();
+        public final Map<Integer, UUID> houseOwners = new HashMap<>();
+        public final Map<Integer, String> houseOwnerNames = new HashMap<>();
         public String world;
         public double hx, hy, hz;
 
-        public Faction(String name, boolean bot) {
+        public Faction(String name, boolean bot, double treasury, String leaderName, String skin) {
             this.name = name;
             this.bot = bot;
+            this.treasury = treasury;
+            this.leaderName = leaderName;
+            this.skin = skin;
         }
 
-        public WealthTier tier() { return WealthTier.of(treasury); }
+        public WealthTier tier() { return WealthTier.from(treasury); }
         public boolean isPlayerLed() { return leaderId != null; }
 
         public Location home() {
-            World w = world == null ? null : Bukkit.getWorld(world);
+            if (world == null) return null;
+            World w = Bukkit.getWorld(world);
             return w == null ? null : new Location(w, hx, hy, hz);
         }
 
-        public void setHome(Location l) {
-            world = l.getWorld().getName();
-            hx = l.getX();
-            hy = l.getY();
-            hz = l.getZ();
+        public void setHome(Location loc) {
+            world = loc.getWorld().getName();
+            hx = loc.getX();
+            hy = loc.getY();
+            hz = loc.getZ();
+        }
+
+        public Integer getOwnedPlot(UUID playerId) {
+            for (Map.Entry<Integer, UUID> e : houseOwners.entrySet()) {
+                if (e.getValue().equals(playerId)) return e.getKey();
+            }
+            return null;
         }
     }
 
-    private static final Pattern NAME_PATTERN = Pattern.compile("[A-Za-z0-9_]{3,16}");
-    private static final String[][] STARTERS = {
-            {"IronLegion", "Commander_Voss", "1400"},
-            {"AshenWardens", "Warden_Kael", "450"},
-            {"VerdantPact", "Elder_Sylva", "6800"},
-            {"CrimsonHollow", "Bloodhand_Rook", "2600"},
-            {"GildedSyndicate", "Magnate_Aurelius", "23000"},
-            {"StormVanguard", "Marshal_Thorne", "7200"},
-            {"ObsidianOrder", "High_Inquisitor", "25000"},
-            {"FrostborneClan", "Jarl_Bjorn", "1600"}
-    };
-
     private final JavaPlugin plugin;
-    private final File file;
     private final Map<String, Faction> factions = new LinkedHashMap<>();
-    private final Map<UUID, String> playerIndex = new HashMap<>();
-    private BukkitTask incomeTask;
+    private final Map<UUID, Long> kitCooldowns = new HashMap<>();
+    private final File file;
+    private BukkitTask economyTask;
 
     public FactionManager(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -101,62 +105,116 @@ public class FactionManager {
 
     public void start() {
         load();
-        if (factions.isEmpty()) seedStarterFactions();
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        if (factions.isEmpty()) {
+            seedStarterFactions();
+            save();
+        } else {
             for (Faction f : factions.values()) BaseBuilder.buildOrUpgradeBase(f);
-        }, 60L);
-        incomeTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickIncome, 1200L, 1200L);
+        }
+        economyTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickEconomy, 1200L, 1200L);
     }
 
     public void stop() {
-        if (incomeTask != null) incomeTask.cancel();
+        if (economyTask != null) economyTask.cancel();
         save();
     }
 
-    private void tickIncome() {
+    private void tickEconomy() {
         for (Faction f : factions.values()) {
             WealthTier before = f.tier();
-            double gain = f.tier().income + f.members.size() * 5.0;
-            if (f.bot) gain += new Random().nextInt(25);
-            f.treasury += gain;
-            if (f.tier() != before) BaseBuilder.buildOrUpgradeBase(f);
+            double income = switch (before) {
+                case POOR -> 45;
+                case SETTLER -> 95;
+                case RICH -> 220;
+                case EMPIRE -> 450;
+            };
+            f.treasury += income;
+            if (f.tier() != before) {
+                BaseBuilder.buildOrUpgradeBase(f);
+                Bukkit.broadcast(net.kyori.adventure.text.Component.text(
+                        f.name + " rose to " + f.tier().display + " tier!", f.tier().color));
+            }
+            if (f.home() != null) BaseBuilder.refillKeepChests(f);
         }
         save();
     }
 
-    public Collection<Faction> all() { return Collections.unmodifiableCollection(factions.values()); }
+    private void seedStarterFactions() {
+        World w = Bukkit.getWorlds().get(0);
+        Location spawn = w.getSpawnLocation();
+        String[][] seeds = {
+                {"IronLegion", "420", "CaptainVane", "Notch"},
+                {"AshenWardens", "1850", "WardenCael", "Technoblade"},
+                {"VerdantPact", "2400", "ElderSylva", "Dream"},
+                {"CrimsonHollow", "6200", "LordMalakor", "Sapnap"},
+                {"GildedSyndicate", "9100", "BaronAurelius", "Grian"},
+                {"StormVanguard", "16800", "HighMarshalKael", "Ph1LzA"},
+                {"ObsidianOrder", "22500", "ArchonNyx", "Wemmbu"},
+                {"FrostborneClan", "520", "JarlUlfric", "MumboJumbo"}
+        };
+        for (int i = 0; i < seeds.length; i++) {
+            double angle = (Math.PI * 2 / seeds.length) * i;
+            double dist = 360 + i * 140; // wide spacing for 129x129 Empire kingdoms
+            int x = spawn.getBlockX() + (int) (Math.cos(angle) * dist);
+            int z = spawn.getBlockZ() + (int) (Math.sin(angle) * dist);
+            int y = w.getHighestBlockYAt(x, z) + 1;
+
+            Faction f = new Faction(seeds[i][0], true, Double.parseDouble(seeds[i][1]), seeds[i][2], seeds[i][3]);
+            Location home = new Location(w, x + 0.5, y, z + 0.5);
+            f.setHome(home);
+            claimArea(f, home, 2);
+            factions.put(f.name.toLowerCase(Locale.ROOT), f);
+            BaseBuilder.buildOrUpgradeBase(f);
+        }
+    }
+
+    public void claimArea(Faction f, Location center, int radiusChunks) {
+        Chunk c = center.getChunk();
+        for (int dx = -radiusChunks; dx <= radiusChunks; dx++) {
+            for (int dz = -radiusChunks; dz <= radiusChunks; dz++) {
+                f.claims.add(chunkKey(center.getWorld().getName(), c.getX() + dx, c.getZ() + dz));
+            }
+        }
+    }
+
+    public static String chunkKey(String world, int cx, int cz) { return world + ":" + cx + ":" + cz; }
+
     public Faction get(String name) { return name == null ? null : factions.get(name.toLowerCase(Locale.ROOT)); }
-    public Faction getPlayerFaction(UUID id) {
-        String key = playerIndex.get(id);
-        return key == null ? null : factions.get(key);
+    public Collection<Faction> all() { return factions.values(); }
+
+    public Faction getPlayerFaction(UUID playerId) {
+        for (Faction f : factions.values()) if (f.members.contains(playerId)) return f;
+        return null;
     }
-    public boolean isAtWar(Faction a, Faction b) {
-        return a != null && b != null && a.wars.contains(b.name.toLowerCase(Locale.ROOT));
+
+    public Faction getFactionAt(Location loc) {
+        if (loc == null || loc.getWorld() == null) return null;
+        String key = chunkKey(loc.getWorld().getName(), loc.getChunk().getX(), loc.getChunk().getZ());
+        for (Faction f : factions.values()) if (f.claims.contains(key)) return f;
+        return null;
     }
+
     public String create(Player p, String name) {
-        if (!NAME_PATTERN.matcher(name).matches()) return "Names must be 3-16 letters, numbers or underscores.";
-        if (get(name) != null) return "A faction with that name already exists.";
         if (getPlayerFaction(p.getUniqueId()) != null) return "Leave your current faction first.";
-        Faction f = new Faction(name, false);
-        f.treasury = 500;
+        if (!name.matches("[A-Za-z0-9_]{3,16}")) return "Name must be 3-16 letters/numbers/underscores.";
+        if (get(name) != null) return "A faction with that name already exists.";
+
+        Faction f = new Faction(name, false, 500, p.getName(), p.getName());
         f.leaderId = p.getUniqueId();
-        f.leaderName = p.getName();
-        f.skin = p.getName();
         f.members.add(p.getUniqueId());
         f.setHome(p.getLocation());
+        claimArea(f, p.getLocation(), 1);
         factions.put(name.toLowerCase(Locale.ROOT), f);
-        playerIndex.put(p.getUniqueId(), name.toLowerCase(Locale.ROOT));
         BaseBuilder.buildOrUpgradeBase(f);
         save();
         return null;
     }
 
     public String join(Player p, String name) {
+        if (getPlayerFaction(p.getUniqueId()) != null) return "You are already in a faction. Use /lf leave first.";
         Faction f = get(name);
-        if (f == null) return "No faction named '" + name + "'.";
-        if (getPlayerFaction(p.getUniqueId()) != null) return "Leave your current faction first.";
+        if (f == null) return "Faction '" + name + "' not found.";
         f.members.add(p.getUniqueId());
-        playerIndex.put(p.getUniqueId(), f.name.toLowerCase(Locale.ROOT));
         save();
         return null;
     }
@@ -164,176 +222,138 @@ public class FactionManager {
     public String leave(Player p) {
         Faction f = getPlayerFaction(p.getUniqueId());
         if (f == null) return "You are not in a faction.";
-        removeMember(f, p.getUniqueId());
+        f.members.remove(p.getUniqueId());
+        if (p.getUniqueId().equals(f.leaderId)) {
+            if (f.members.isEmpty()) {
+                f.leaderId = null;
+                f.bot = true;
+                f.leaderName = "AI_" + f.name;
+            } else {
+                UUID next = f.members.iterator().next();
+                f.leaderId = next;
+                f.leaderName = Optional.ofNullable(Bukkit.getOfflinePlayer(next).getName()).orElse("Leader");
+            }
+        }
         save();
         return null;
     }
 
-    private void removeMember(Faction f, UUID id) {
-        f.members.remove(id);
-        playerIndex.remove(id);
-        if (!id.equals(f.leaderId)) return;
-        Iterator<UUID> it = f.members.iterator();
-        if (it.hasNext()) {
-            UUID next = it.next();
-            f.leaderId = next;
-            String n = Bukkit.getOfflinePlayer(next).getName();
-            f.leaderName = n == null ? "Unknown" : n;
-        } else if (f.bot) {
-            f.leaderId = null;
-            f.leaderName = defaultBossName(f.name);
-        } else {
-            disband(f);
-        }
-    }
-
-    public void disband(Faction f) {
-        String key = f.name.toLowerCase(Locale.ROOT);
-        factions.remove(key);
-        for (UUID id : new ArrayList<>(f.members)) playerIndex.remove(id);
-        for (Faction other : factions.values()) other.wars.remove(key);
+    public void setLeader(Faction f, Player newLeader) {
+        f.members.add(newLeader.getUniqueId());
+        f.leaderId = newLeader.getUniqueId();
+        f.leaderName = newLeader.getName();
+        f.skin = newLeader.getName();
+        f.bot = false;
         save();
     }
 
-    public void setLeader(Faction f, Player p) {
-        Faction current = getPlayerFaction(p.getUniqueId());
-        if (current != null && current != f) removeMember(current, p.getUniqueId());
-        f.members.add(p.getUniqueId());
-        playerIndex.put(p.getUniqueId(), f.name.toLowerCase(Locale.ROOT));
-        f.leaderId = p.getUniqueId();
-        f.leaderName = p.getName();
+    public void setHouseOwner(Faction f, int plotIndex, Player owner) {
+        f.houseOwners.put(plotIndex, owner.getUniqueId());
+        f.houseOwnerNames.put(plotIndex, owner.getName());
         save();
     }
 
-    private String defaultBossName(String factionName) {
-        for (String[] s : STARTERS) if (s[0].equalsIgnoreCase(factionName)) return s[1];
-        return "Boss_" + factionName;
+    public long getKitCooldownRemainingSec(UUID playerId) {
+        long until = kitCooldowns.getOrDefault(playerId, 0L);
+        long rem = until - System.currentTimeMillis();
+        return rem > 0 ? (rem / 1000L) + 1L : 0L;
     }
 
-    public void addWealth(Faction f, double amount) { f.treasury = Math.max(0, f.treasury + amount); }
+    public void markKitClaimed(UUID playerId) {
+        kitCooldowns.put(playerId, System.currentTimeMillis() + 10 * 60 * 1000L);
+    }
 
-    public double lootTreasury(Faction winner, Faction loser, double fraction) {
-        double amount = Math.floor(loser.treasury * Math.max(0, Math.min(1, fraction)));
-        loser.treasury -= amount;
-        winner.treasury += amount;
+    public String claim(Faction f, Location loc) {
+        Faction owner = getFactionAt(loc);
+        if (owner == f) return "Already claimed by your faction.";
+        if (owner != null && !isAtWar(f, owner)) return "Claimed by " + owner.name + " (declare war first!).";
+        if (owner != null) owner.claims.remove(chunkKey(loc.getWorld().getName(), loc.getChunk().getX(), loc.getChunk().getZ()));
+        f.claims.add(chunkKey(loc.getWorld().getName(), loc.getChunk().getX(), loc.getChunk().getZ()));
         save();
-        return amount;
+        return null;
     }
 
     public String declareWar(Faction a, Faction b) {
-        if (a == b) return "You cannot declare war on yourself.";
+        if (a == b) return "Cannot declare war on yourself.";
         if (isAtWar(a, b)) return "Already at war with " + b.name + ".";
-        a.wars.add(b.name.toLowerCase(Locale.ROOT));
-        b.wars.add(a.name.toLowerCase(Locale.ROOT));
+        a.wars.add(b.name);
+        b.wars.add(a.name);
         save();
         return null;
     }
 
     public void makePeace(Faction a, Faction b) {
-        a.wars.remove(b.name.toLowerCase(Locale.ROOT));
-        b.wars.remove(a.name.toLowerCase(Locale.ROOT));
+        a.wars.remove(b.name);
+        b.wars.remove(a.name);
         save();
     }
 
-    public static String claimKey(Location l) {
-        return l.getWorld().getName() + ":" + l.getChunk().getX() + ":" + l.getChunk().getZ();
+    public boolean isAtWar(Faction a, Faction b) {
+        return a != null && b != null && a.wars.contains(b.name);
     }
 
-    public Faction getClaimOwner(Location l) {
-        String key = claimKey(l);
-        for (Faction f : factions.values()) if (f.claims.contains(key)) return f;
-        return null;
-    }
-
-    public String claim(Faction f, Location l) {
-        if (getClaimOwner(l) != null) return "That chunk is already claimed.";
-        f.claims.add(claimKey(l));
+    public double lootTreasury(Faction winner, Faction loser, double pct) {
+        double amount = Math.min(loser.treasury, Math.max(50, loser.treasury * pct));
+        loser.treasury = Math.max(0, loser.treasury - amount);
+        winner.treasury += amount;
         save();
-        return null;
-    }
-
-    private void seedStarterFactions() {
-        World w = Bukkit.getWorlds().get(0);
-        Location spawn = w.getSpawnLocation();
-        Random rnd = new Random();
-        for (int i = 0; i < STARTERS.length; i++) {
-            double angle = (2 * Math.PI / STARTERS.length) * i + rnd.nextDouble() * 0.4;
-            double dist = 350 + rnd.nextInt(700);
-            int x = (int) (spawn.getX() + Math.cos(angle) * dist);
-            int z = (int) (spawn.getZ() + Math.sin(angle) * dist);
-            int y = w.getHighestBlockYAt(x, z) + 1;
-
-            Faction f = new Faction(STARTERS[i][0], true);
-            f.leaderName = STARTERS[i][1];
-            f.skin = STARTERS[i][1];
-            f.treasury = Double.parseDouble(STARTERS[i][2]);
-            f.world = w.getName();
-            f.hx = x + 0.5;
-            f.hy = y;
-            f.hz = z + 0.5;
-            factions.put(f.name.toLowerCase(Locale.ROOT), f);
-        }
-        save();
+        return amount;
     }
 
     public void save() {
-        YamlConfiguration yml = new YamlConfiguration();
+        if (!plugin.getDataFolder().exists()) plugin.getDataFolder().mkdirs();
+        YamlConfiguration cfg = new YamlConfiguration();
         for (Faction f : factions.values()) {
             String p = "factions." + f.name + ".";
-            yml.set(p + "bot", f.bot);
-            yml.set(p + "treasury", f.treasury);
-            yml.set(p + "leader-id", f.leaderId == null ? null : f.leaderId.toString());
-            yml.set(p + "leader-name", f.leaderName);
-            yml.set(p + "skin", f.skin);
-            List<String> ids = new ArrayList<>();
-            for (UUID id : f.members) ids.add(id.toString());
-            yml.set(p + "members", ids);
-            yml.set(p + "wars", new ArrayList<>(f.wars));
-            yml.set(p + "claims", new ArrayList<>(f.claims));
-            yml.set(p + "home.world", f.world);
-            yml.set(p + "home.x", f.hx);
-            yml.set(p + "home.y", f.hy);
-            yml.set(p + "home.z", f.hz);
+            cfg.set(p + "bot", f.bot);
+            cfg.set(p + "treasury", f.treasury);
+            cfg.set(p + "leaderId", f.leaderId == null ? null : f.leaderId.toString());
+            cfg.set(p + "leaderName", f.leaderName);
+            cfg.set(p + "skin", f.skin);
+            cfg.set(p + "world", f.world);
+            cfg.set(p + "hx", f.hx); cfg.set(p + "hy", f.hy); cfg.set(p + "hz", f.hz);
+            List<String> mems = new ArrayList<>();
+            for (UUID u : f.members) mems.add(u.toString());
+            cfg.set(p + "members", mems);
+            cfg.set(p + "wars", new ArrayList<>(f.wars));
+            cfg.set(p + "claims", new ArrayList<>(f.claims));
+            for (Map.Entry<Integer, UUID> h : f.houseOwners.entrySet()) {
+                cfg.set(p + "houses." + h.getKey() + ".uuid", h.getValue().toString());
+                cfg.set(p + "houses." + h.getKey() + ".name", f.houseOwnerNames.getOrDefault(h.getKey(), "Player"));
+            }
         }
-        try {
-            if (!plugin.getDataFolder().exists()) plugin.getDataFolder().mkdirs();
-            yml.save(file);
-        } catch (IOException e) {
-            plugin.getLogger().severe("Could not save factions.yml: " + e.getMessage());
-        }
+        try { cfg.save(file); } catch (IOException e) { plugin.getLogger().warning("Failed to save factions.yml: " + e.getMessage()); }
     }
 
     private void load() {
-        factions.clear();
-        playerIndex.clear();
         if (!file.exists()) return;
-        YamlConfiguration yml = YamlConfiguration.loadConfiguration(file);
-        ConfigurationSection root = yml.getConfigurationSection("factions");
-        if (root == null) return;
-        for (String name : root.getKeys(false)) {
-            ConfigurationSection s = root.getConfigurationSection(name);
-            if (s == null) continue;
-            Faction f = new Faction(name, s.getBoolean("bot"));
-            f.treasury = s.getDouble("treasury");
-            String leader = s.getString("leader-id");
-            if (leader != null) {
-                try { f.leaderId = UUID.fromString(leader); } catch (IllegalArgumentException ignored) { f.leaderId = null; }
+        YamlConfiguration cfg = YamlConfiguration.loadConfiguration(file);
+        ConfigurationSection sec = cfg.getConfigurationSection("factions");
+        if (sec == null) return;
+        for (String name : sec.getKeys(false)) {
+            String p = "factions." + name + ".";
+            Faction f = new Faction(name, cfg.getBoolean(p + "bot", true), cfg.getDouble(p + "treasury", 500),
+                    cfg.getString(p + "leaderName", "Boss"), cfg.getString(p + "skin", "Steve"));
+            String lid = cfg.getString(p + "leaderId");
+            if (lid != null) f.leaderId = UUID.fromString(lid);
+            f.world = cfg.getString(p + "world");
+            f.hx = cfg.getDouble(p + "hx"); f.hy = cfg.getDouble(p + "hy"); f.hz = cfg.getDouble(p + "hz");
+            for (String m : cfg.getStringList(p + "members")) f.members.add(UUID.fromString(m));
+            f.wars.addAll(cfg.getStringList(p + "wars"));
+            f.claims.addAll(cfg.getStringList(p + "claims"));
+            ConfigurationSection houses = cfg.getConfigurationSection(p + "houses");
+            if (houses != null) {
+                for (String slotKey : houses.getKeys(false)) {
+                    try {
+                        int slot = Integer.parseInt(slotKey);
+                        String uid = houses.getString(slotKey + ".uuid");
+                        if (uid != null) {
+                            f.houseOwners.put(slot, UUID.fromString(uid));
+                            f.houseOwnerNames.put(slot, houses.getString(slotKey + ".name", "Player"));
+                        }
+                    } catch (NumberFormatException ignored) {}
+                }
             }
-            f.leaderName = s.getString("leader-name", defaultBossName(name));
-            f.skin = s.getString("skin", f.leaderName);
-            for (String id : s.getStringList("members")) {
-                try {
-                    UUID u = UUID.fromString(id);
-                    f.members.add(u);
-                    playerIndex.put(u, name.toLowerCase(Locale.ROOT));
-                } catch (IllegalArgumentException ignored) {}
-            }
-            f.wars.addAll(s.getStringList("wars"));
-            f.claims.addAll(s.getStringList("claims"));
-            f.world = s.getString("home.world");
-            f.hx = s.getDouble("home.x");
-            f.hy = s.getDouble("home.y");
-            f.hz = s.getDouble("home.z");
             factions.put(name.toLowerCase(Locale.ROOT), f);
         }
     }
