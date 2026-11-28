@@ -2,677 +2,759 @@ package com.livingfactions;
 
 import com.livingfactions.FactionManager.Faction;
 import com.livingfactions.FactionManager.WealthTier;
-import org.bukkit.Axis;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.block.Block;
-import org.bukkit.block.BlockFace;
-import org.bukkit.block.Chest;
-import org.bukkit.block.data.BlockData;
-import org.bukkit.block.data.Directional;
-import org.bukkit.block.data.Orientable;
-import org.bukkit.block.data.type.Lantern;
-import org.bukkit.block.data.type.Leaves;
-import org.bukkit.block.data.type.Stairs;
+import org.bukkit.block.Container;
+import org.bukkit.block.Sign;
+import org.bukkit.block.sign.Side;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.EnchantmentStorageMeta;
+import org.bukkit.inventory.meta.PotionMeta;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.potion.PotionType;
+import org.bukkit.scheduler.BukkitTask;
 
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Objects;
-import java.util.Random;
+import java.util.*;
 
-/**
- * Builds tiered faction bases: Poor = palisade camp, Settler = timber-and-cobble fort,
- * Rich = stone castle, Empire = deepslate citadel.
- * Never uses gravity blocks (sand, gravel, concrete powder, anvils) and always fills a solid
- * foundation down to real ground, so builds never collapse over water, caves or ravines.
- */
 public class BaseBuilder {
 
-    private static final Random RNG = new Random();
-    private static final int MAX_FOUNDATION = 24;
-    private static final Material[] FLOWERS = {
-            Material.POPPY, Material.DANDELION, Material.AZURE_BLUET, Material.CORNFLOWER,
-            Material.ALLIUM, Material.OXEYE_DAISY, Material.RED_TULIP, Material.LILY_OF_THE_VALLEY
-    };
+    public enum StashType { MINER, WITCH, SMUGGLER, ARMORY, MERCHANT }
 
-    // ------------------------------------------------------------------ styles
+    private record BlockOp(int x, int y, int z, Material mat) {}
 
-    private record Style(WealthTier tier, int radius, int wallHeight, int wallThick,
-                         int towerSize, int towerExtra,
-                         Material wall, Material altA, Material altB,
-                         Material trim, Material accent,
-                         Material floorA, Material floorB,
-                         Material stairs, Material roofStairs, Material roofSlab,
-                         Material foundation, Material lamp) {
+    private static class BuildJob {
+        final World world;
+        final List<BlockOp> ops;
+        final Runnable onComplete;
+        int index = 0;
 
-        /** Slightly weathered wall block (mossy / cracked variants) for a lived-in look. */
-        Material pick(Random rng) {
-            double d = rng.nextDouble();
-            if (d < 0.12) return altA;
-            if (d < 0.22) return altB;
-            return wall;
+        BuildJob(World world, List<BlockOp> ops, Runnable onComplete) {
+            this.world = world;
+            this.ops = ops;
+            this.onComplete = onComplete;
         }
     }
 
-    private static Style styleFor(WealthTier tier) {
-        return switch (tier) {
-            case POOR -> new Style(tier, 6, 4, 1, 0, 0,
-                    Material.OAK_LOG, Material.OAK_LOG, Material.OAK_LOG,
-                    Material.STRIPPED_OAK_LOG, Material.OAK_LOG,
-                    Material.OAK_PLANKS, Material.SPRUCE_PLANKS,
-                    Material.OAK_STAIRS, Material.SPRUCE_STAIRS, Material.SPRUCE_SLAB,
-                    Material.COBBLESTONE, Material.LANTERN);
-            case SETTLER -> new Style(tier, 9, 5, 1, 3, 3,
-                    Material.COBBLESTONE, Material.MOSSY_COBBLESTONE, Material.STONE,
-                    Material.SPRUCE_LOG, Material.SPRUCE_LOG,
-                    Material.SPRUCE_PLANKS, Material.DARK_OAK_PLANKS,
-                    Material.COBBLESTONE_STAIRS, Material.SPRUCE_STAIRS, Material.SPRUCE_SLAB,
-                    Material.COBBLESTONE, Material.LANTERN);
-            case RICH -> new Style(tier, 13, 7, 2, 5, 3,
-                    Material.STONE_BRICKS, Material.MOSSY_STONE_BRICKS, Material.CRACKED_STONE_BRICKS,
-                    Material.CHISELED_STONE_BRICKS, Material.POLISHED_ANDESITE,
-                    Material.STONE_BRICKS, Material.POLISHED_ANDESITE,
-                    Material.STONE_BRICK_STAIRS, Material.DARK_OAK_STAIRS, Material.DARK_OAK_SLAB,
-                    Material.STONE_BRICKS, Material.LANTERN);
-            case EMPIRE -> new Style(tier, 17, 10, 2, 7, 5,
-                    Material.DEEPSLATE_BRICKS, Material.CRACKED_DEEPSLATE_BRICKS, Material.DEEPSLATE_TILES,
-                    Material.CHISELED_DEEPSLATE, Material.CRYING_OBSIDIAN,
-                    Material.POLISHED_DEEPSLATE, Material.DEEPSLATE_TILES,
-                    Material.DEEPSLATE_BRICK_STAIRS, Material.DEEPSLATE_TILE_STAIRS, Material.DEEPSLATE_TILE_SLAB,
-                    Material.DEEPSLATE_BRICKS, Material.SOUL_LANTERN);
+    private static final Queue<BuildJob> JOB_QUEUE = new ArrayDeque<>();
+    private static BukkitTask queueTask;
+    private static Plugin pluginRef;
+
+    public static void init(Plugin plugin) {
+        pluginRef = plugin;
+    }
+
+    public static int radius(WealthTier t) {
+        return switch (t) {
+            case POOR -> 22;     // 45x45 Frontier Camp
+            case SETTLER -> 34;  // 69x69 Walled Town
+            case RICH -> 48;     // 97x97 Grand City
+            case EMPIRE -> 64;   // 129x129 Imperial Kingdom
         };
     }
 
-    // ------------------------------------------------------------------ entry point
+    public static int keepHalf(WealthTier t) {
+        return switch (t) {
+            case POOR -> 4;
+            case SETTLER -> 6;
+            case RICH -> 8;
+            case EMPIRE -> 10;
+        };
+    }
+
+    // --------------------------------------------------------- Deterministic District Anchors
+
+    public static Location getKeepStorageCenter(Faction f) {
+        Location h = f.home();
+        return h == null ? null : h.clone().add(0, 1, 0);
+    }
+
+    public static List<Location> getCollectorChestLocations(Faction f) {
+        Location h = f.home();
+        if (h == null) return Collections.emptyList();
+        int kh = keepHalf(f.tier());
+        int bx = h.getBlockX(), by = h.getBlockY(), bz = h.getBlockZ();
+        World w = h.getWorld();
+        List<Location> list = new ArrayList<>();
+        for (int z = -1; z <= 1; z++) {
+            list.add(new Location(w, bx - kh + 1, by + 1, bz + z));
+            list.add(new Location(w, bx + kh - 1, by + 1, bz + z));
+        }
+        return list;
+    }
+
+    public static List<Location> getTraderLocations(Faction f) {
+        Location h = f.home();
+        if (h == null) return Collections.emptyList();
+        int bx = h.getBlockX(), by = h.getBlockY(), bz = h.getBlockZ();
+        World w = h.getWorld();
+        List<Location> list = new ArrayList<>();
+        list.add(new Location(w, bx - 11.5, by + 1, bz - 8.5));
+        if (f.tier().ordinal() >= WealthTier.RICH.ordinal()) {
+            list.add(new Location(w, bx - 21.5, by + 1, bz - 8.5));
+        }
+        return list;
+    }
+
+    public static Location getWitchLocation(Faction f) {
+        Location h = f.home();
+        if (h == null) return null;
+        int off = f.tier().ordinal() >= WealthTier.RICH.ordinal() ? 16 : 11;
+        return new Location(h.getWorld(), h.getBlockX() + off + 0.5, h.getBlockY() + 1, h.getBlockZ() - off + 0.5);
+    }
+
+    public static Location getHouseBrokerLocation(Faction f) {
+        Location h = f.home();
+        if (h == null) return null;
+        int off = f.tier() == WealthTier.POOR ? 7 : 12;
+        return new Location(h.getWorld(), h.getBlockX() + off + 0.5, h.getBlockY() + 1, h.getBlockZ() + 5.5);
+    }
+
+    public static Location getLumberYardLocation(Faction f) {
+        Location h = f.home();
+        if (h == null) return null;
+        int r = radius(f.tier());
+        return new Location(h.getWorld(), h.getBlockX() - (r - 8) + 0.5, h.getBlockY() + 1, h.getBlockZ() - (r - 10) + 0.5);
+    }
+
+    public static Location getMineLocation(Faction f) {
+        Location h = f.home();
+        if (h == null) return null;
+        int r = radius(f.tier());
+        return new Location(h.getWorld(), h.getBlockX() + (r - 8) + 0.5, h.getBlockY() + 1, h.getBlockZ() - (r - 10) + 0.5);
+    }
+
+    public static Location getPlotCenter(Faction f, int plotIndex) {
+        Location h = f.home();
+        if (h == null) return null;
+        int[][] offsets = switch (f.tier()) {
+            case POOR -> new int[][]{{-8, 14}, {-16, 8}, {8, 14}, {16, 8}};
+            case SETTLER -> new int[][]{{-11, 13}, {-22, 13}, {11, 13}, {22, 13}};
+            case RICH -> new int[][]{{-14, 15}, {-29, 15}, {14, 15}, {29, 15}};
+            case EMPIRE -> new int[][]{{-18, 18}, {-38, 18}, {18, 18}, {38, 18}};
+        };
+        int idx = Math.max(0, Math.min(3, plotIndex));
+        return new Location(h.getWorld(),
+                h.getBlockX() + offsets[idx][0] + 0.5,
+                h.getBlockY() + 1,
+                h.getBlockZ() + offsets[idx][1] + 0.5);
+    }
+
+    public static List<Location> getCivilianHangouts(Faction f) {
+        Location h = f.home();
+        if (h == null) return Collections.emptyList();
+        int kh = keepHalf(f.tier());
+        int bx = h.getBlockX(), by = h.getBlockY(), bz = h.getBlockZ();
+        World w = h.getWorld();
+        List<Location> list = new ArrayList<>();
+        list.add(new Location(w, bx + 0.5, by + 1, bz + kh + 5.5)); // Central Fountain Plaza
+        list.addAll(getTraderLocations(f));
+        list.add(getHouseBrokerLocation(f));
+        for (int i = 0; i < 4; i++) list.add(getPlotCenter(f, i));
+        return list;
+    }
+
+    // --------------------------------------------------------- Kingdom Generation
 
     public static void buildOrUpgradeBase(Faction f) {
         Location home = f.home();
-        if (home == null || home.getWorld() == null) return;
-
+        if (home == null) return;
+        World w = home.getWorld();
+        int bx = home.getBlockX(), by = home.getBlockY(), bz = home.getBlockZ();
         WealthTier tier = f.tier();
-        Style st = styleFor(tier);
-        Painter p = new Painter(home.getWorld(), home.getBlockX(), home.getBlockY(), home.getBlockZ(),
-                new Random(Objects.hash(f.name, home.getBlockX(), home.getBlockZ())));
+        int r = radius(tier);
+        int kh = keepHalf(tier);
 
-        prepareSite(p, st);
-        if (tier == WealthTier.POOR) buildOutpost(p, st);
-        else buildCastle(p, st);
-        p.flush();
-    }
+        Material wallMat = switch (tier) {
+            case POOR -> Material.OAK_LOG;
+            case SETTLER -> Material.STONE_BRICKS;
+            case RICH -> Material.DEEPSLATE_BRICKS;
+            case EMPIRE -> Material.POLISHED_BLACKSTONE_BRICKS;
+        };
+        Material trimMat = switch (tier) {
+            case POOR -> Material.SPRUCE_PLANKS;
+            case SETTLER -> Material.CRACKED_STONE_BRICKS;
+            case RICH -> Material.GOLD_BLOCK;
+            case EMPIRE -> Material.CRYING_OBSIDIAN;
+        };
+        Material roadMat = switch (tier) {
+            case POOR -> Material.DIRT_PATH;
+            case SETTLER -> Material.COBBLESTONE;
+            case RICH -> Material.STONE_BRICKS;
+            case EMPIRE -> Material.DEEPSLATE_TILES;
+        };
+        Material groundMat = switch (tier) {
+            case POOR, SETTLER -> Material.GRASS_BLOCK;
+            case RICH -> Material.MOSS_BLOCK;
+            case EMPIRE -> Material.GRASS_BLOCK;
+        };
 
-    // ------------------------------------------------------------------ painter
+        List<BlockOp> ops = new ArrayList<>(40000);
 
-    private static boolean isSupport(Material m) {
-        return m.isSolid() && !m.hasGravity()
-                && !Tag.LEAVES.isTagged(m) && !Tag.LOGS.isTagged(m) && !Tag.ICE.isTagged(m);
-    }
-
-    /** Relative-coordinate block painter anchored at the faction home. */
-    private static final class Painter {
-        final World w;
-        final int cx, cy, cz;
-        final Random rng;
-        private final List<int[]> barQueue = new ArrayList<>();
-
-        Painter(World w, int cx, int cy, int cz, Random rng) {
-            this.w = w;
-            this.cx = cx;
-            this.cy = cy;
-            this.cz = cz;
-            this.rng = rng;
-        }
-
-        Block at(int x, int y, int z) {
-            return w.getBlockAt(cx + x, cy + y, cz + z);
-        }
-
-        void set(int x, int y, int z, Material m) {
-            at(x, y, z).setType(m, false);
-        }
-
-        void data(int x, int y, int z, BlockData d) {
-            at(x, y, z).setBlockData(d, false);
-        }
-
-        void stairs(int x, int y, int z, Material m, BlockFace facing) {
-            BlockData d = m.createBlockData();
-            if (d instanceof Stairs s) s.setFacing(facing);
-            data(x, y, z, d);
-        }
-
-        void axis(int x, int y, int z, Material m, Axis axis) {
-            BlockData d = m.createBlockData();
-            if (d instanceof Orientable o) o.setAxis(axis);
-            data(x, y, z, d);
-        }
-
-        void facing(int x, int y, int z, Material m, BlockFace face) {
-            BlockData d = m.createBlockData();
-            if (d instanceof Directional dir && dir.getFaces().contains(face)) dir.setFacing(face);
-            data(x, y, z, d);
-        }
-
-        void hanging(int x, int y, int z, Material lamp) {
-            BlockData d = lamp.createBlockData();
-            if (d instanceof Lantern l) l.setHanging(true);
-            data(x, y, z, d);
-        }
-
-        /** Iron bars are placed last, with physics, so they connect to walls and each other. */
-        void bars(int x, int y, int z) {
-            barQueue.add(new int[]{x, y, z});
-        }
-
-        void flush() {
-            for (int[] b : barQueue) at(b[0], b[1], b[2]).setType(Material.IRON_BARS, true);
-            barQueue.clear();
-        }
-
-        /** Sets the surface block, then fills a solid foundation down to real ground. */
-        void ground(int x, int z, Material top, Material foundation) {
-            set(x, -1, z, top);
-            int minY = Math.max(w.getMinHeight() + 1, cy - 1 - MAX_FOUNDATION);
-            for (int y = cy - 2; y >= minY; y--) {
-                Block b = w.getBlockAt(cx + x, y, cz + z);
-                if (isSupport(b.getType())) break;
-                b.setType(foundation, false);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ site preparation
-
-    private static void prepareSite(Painter p, Style st) {
-        int reach = st.radius() + 2;
-        int clearH = st.wallHeight() + st.towerExtra() + 14;
-        for (int x = -reach; x <= reach; x++) {
-            for (int z = -reach; z <= reach; z++) {
-                for (int y = 0; y <= clearH; y++) {
-                    Block b = p.at(x, y, z);
-                    if (!b.getType().isAir()) b.setType(Material.AIR, false);
-                }
-                p.ground(x, z, surface(p, st, x, z), st.foundation());
-            }
-        }
-    }
-
-    private static Material surface(Painter p, Style st, int x, int z) {
-        int ax = Math.abs(x);
-        int d = Math.max(ax, Math.abs(z));
-        boolean road = ax <= 1; // the gate road runs north-south
-        if (d > st.radius()) return road ? Material.DIRT_PATH : Material.GRASS_BLOCK;
-        if (st.tier() == WealthTier.POOR || st.tier() == WealthTier.SETTLER) {
-            if (road) return Material.DIRT_PATH;
-            return p.rng.nextInt(6) == 0 ? Material.COARSE_DIRT : Material.GRASS_BLOCK;
-        }
-        if (!road && d >= st.radius() - st.wallThick() - 1) return Material.GRASS_BLOCK; // garden strip
-        return Math.floorMod(x + z, 2) == 0 ? st.floorA() : st.floorB();
-    }
-
-    // ------------------------------------------------------------------ POOR: palisade camp
-
-    private static void buildOutpost(Painter p, Style st) {
-        int r = st.radius();
-
-        // Palisade of logs with a jagged top and lantern-topped gate posts
+        // 1. Level open-air terrain & build wide avenues
+        int roadHalf = tier.ordinal() >= WealthTier.RICH.ordinal() ? 2 : 1;
         for (int x = -r; x <= r; x++) {
             for (int z = -r; z <= r; z++) {
-                if (Math.abs(x) != r && Math.abs(z) != r) continue;
-                if (Math.abs(x) <= 1 && Math.abs(z) == r) continue; // gate openings
-                boolean gatePost = Math.abs(x) == 2 && Math.abs(z) == r;
-                boolean corner = Math.abs(x) == r && Math.abs(z) == r;
-                int height = gatePost ? 5 : (Math.floorMod(x + z, 2) == 0 ? 4 : 3);
-                for (int y = 0; y < height; y++) p.set(x, y, z, Material.OAK_LOG);
-                if (gatePost || corner) p.set(x, height, z, st.lamp());
+                int wx = bx + x, wz = bz + z;
+                for (int y = 1; y <= 18; y++) {
+                    if (w.getBlockAt(wx, by + y, wz).getType() != Material.AIR) {
+                        ops.add(new BlockOp(wx, by + y, wz, Material.AIR));
+                    }
+                }
+                for (int d = -2; d <= 0; d++) {
+                    Material floor = d < 0 ? Material.DIRT : groundMat;
+                    if (d == 0 && (Math.abs(x) <= roadHalf || Math.abs(z) <= roadHalf
+                            || Math.abs(Math.abs(x) - (r - 5)) <= 1 || Math.abs(Math.abs(z) - (r - 5)) <= 1)) {
+                        floor = roadMat;
+                    }
+                    if (w.getBlockAt(wx, by + d, wz).getType() != floor) {
+                        ops.add(new BlockOp(wx, by + d, wz, floor));
+                    }
+                }
+            }
+        }
+
+        // 2. Central Plaza Fountain South of Keep
+        int plazaZ = bz + kh + 5;
+        for (int x = -4; x <= 4; x++) {
+            for (int z = -4; z <= 4; z++) {
+                if (x * x + z * z <= 18) ops.add(new BlockOp(bx + x, by, plazaZ + z, roadMat));
             }
         }
         for (int x = -1; x <= 1; x++) {
-            p.axis(x, 3, -r, Material.STRIPPED_OAK_LOG, Axis.X);
-            p.axis(x, 3, r, Material.STRIPPED_OAK_LOG, Axis.X);
-        }
-
-        // Tent: ridge along Z, open end faces the south gate
-        for (int z = -3; z <= 3; z++) {
-            for (int x = -2; x <= 2; x++) p.set(x, -1, z, Material.SPRUCE_PLANKS);
-            for (int s = -1; s <= 1; s += 2) {
-                BlockFace up = s > 0 ? BlockFace.WEST : BlockFace.EAST; // stairs rise toward the ridge
-                p.set(s * 3, 0, z, Material.OAK_PLANKS);
-                p.stairs(s * 3, 1, z, st.roofStairs(), up);
-                p.stairs(s * 2, 2, z, st.roofStairs(), up);
-                p.stairs(s, 3, z, st.roofStairs(), up);
-            }
-            p.axis(0, 4, z, Material.STRIPPED_OAK_LOG, Axis.Z);
-        }
-        for (int x = -2; x <= 2; x++) { // striped back wall
-            for (int y = 0; y < 4 - Math.abs(x); y++) {
-                p.set(x, y, -3, Math.floorMod(x, 2) == 0 ? Material.RED_WOOL : Material.WHITE_WOOL);
+            for (int z = -1; z <= 1; z++) {
+                ops.add(new BlockOp(bx + x, by, plazaZ + z, wallMat));
+                ops.add(new BlockOp(bx + x, by + 1, plazaZ + z, (x == 0 && z == 0) ? trimMat : Material.WATER));
             }
         }
+        ops.add(new BlockOp(bx, by + 2, plazaZ, trimMat));
+        ops.add(new BlockOp(bx, by + 3, plazaZ, Material.LANTERN));
 
-        // Tent furnishings
-        p.facing(-2, 0, -2, Material.BARREL, BlockFace.UP);
-        p.facing(2, 0, -2, Material.BARREL, BlockFace.UP);
-        p.set(-2, 0, -1, Material.HAY_BLOCK);
-        p.set(2, 0, -1, Material.CRAFTING_TABLE);
-        p.set(-2, 1, -2, st.lamp());
-        p.hanging(0, 3, 1, st.lamp());
-
-        // Campfire with log seats
-        p.set(4, 0, 4, Material.CAMPFIRE);
-        p.stairs(2, 0, 4, Material.OAK_STAIRS, BlockFace.WEST);
-        p.stairs(4, 0, 2, Material.OAK_STAIRS, BlockFace.NORTH);
-
-        // Supply corner
-        p.facing(-4, 0, 4, Material.BARREL, BlockFace.UP);
-        p.facing(-5, 0, 4, Material.BARREL, BlockFace.UP);
-        p.set(-5, 0, 3, Material.HAY_BLOCK);
-        p.set(-4, 1, 4, st.lamp());
-
-        // Training scarecrow
-        p.set(4, 0, -4, Material.HAY_BLOCK);
-        p.set(4, 1, -4, Material.HAY_BLOCK);
-        p.facing(4, 2, -4, Material.CARVED_PUMPKIN, BlockFace.SOUTH);
-
-        // Workbench corner
-        p.set(-4, 0, -4, Material.CRAFTING_TABLE);
-        p.facing(-5, 0, -4, Material.FURNACE, BlockFace.SOUTH);
-
-        placeTreasure(p, st.tier());
-    }
-
-    // ------------------------------------------------------------------ SETTLER / RICH / EMPIRE
-
-    private static void buildCastle(Painter p, Style st) {
-        walls(p, st);
-        gatehouse(p, st, -1);
-        gatehouse(p, st, 1);
-        for (int sx = -1; sx <= 1; sx += 2) {
-            for (int sz = -1; sz <= 1; sz += 2) tower(p, st, sx, sz);
+        // 3. Outer Perimeter Wall, Wide Open Gates, Corner Bastion Towers & Armory Stashes
+        int wallH = switch (tier) { case POOR -> 3; case SETTLER -> 5; case RICH -> 7; case EMPIRE -> 9; };
+        int gateHalf = tier.ordinal() >= WealthTier.RICH.ordinal() ? 4 : 3;
+        for (int i = -r; i <= r; i++) {
+            boolean isGate = Math.abs(i) <= gateHalf;
+            for (int y = 1; y <= wallH; y++) {
+                if (isGate && y <= wallH - 1) continue;
+                if (tier == WealthTier.POOR && !isGate && y == wallH && (i % 2 == 0)) continue; // jagged frontier stakes
+                ops.add(new BlockOp(bx + i, by + y, bz - r, wallMat));
+                ops.add(new BlockOp(bx + i, by + y, bz + r, wallMat));
+                ops.add(new BlockOp(bx - r, by + y, bz + i, wallMat));
+                ops.add(new BlockOp(bx + r, by + y, bz + i, wallMat));
+            }
+            if (!isGate && Math.abs(i) % 2 == 0) {
+                ops.add(new BlockOp(bx + i, by + wallH + 1, bz - r, trimMat));
+                ops.add(new BlockOp(bx + i, by + wallH + 1, bz + r, trimMat));
+                ops.add(new BlockOp(bx - r, by + wallH + 1, bz + i, trimMat));
+                ops.add(new BlockOp(bx + r, by + wallH + 1, bz + i, trimMat));
+            }
+            if (!isGate && Math.abs(i) % 8 == 0) {
+                ops.add(new BlockOp(bx + i, by + wallH + 2, bz - r, Material.LANTERN));
+                ops.add(new BlockOp(bx + i, by + wallH + 2, bz + r, Material.LANTERN));
+            }
         }
-        if (st.wallThick() >= 2) ramps(p, st);
-        keep(p, st);
-        courtyard(p, st);
-        placeTreasure(p, st.tier());
+        // 4 Corner Bastion Watchtowers
+        int[][] corners = {{-r + 2, -r + 2}, {r - 2, -r + 2}, {-r + 2, r - 2}, {r - 2, r - 2}};
+        for (int[] c : corners) {
+            buildWatchtower(ops, bx + c[0], by, bz + c[1], wallH + 4, wallMat, trimMat);
+        }
+
+        // 4. Spacious Multi-Floor Central Keep + Collector Storage Vaults
+        int keepH = switch (tier) { case POOR -> 6; case SETTLER -> 9; case RICH -> 13; case EMPIRE -> 16; };
+        for (int x = -kh; x <= kh; x++) {
+            for (int z = -kh; z <= kh; z++) {
+                ops.add(new BlockOp(bx + x, by, bz + z, roadMat));
+                boolean edge = Math.abs(x) == kh || Math.abs(z) == kh;
+                boolean door = z == kh && Math.abs(x) <= 1;
+                for (int y = 1; y <= keepH; y++) {
+                    if (edge) {
+                        if (door && y <= 3) continue;
+                        if (!door && (y == 3 || y == 8) && (Math.abs(x) == 2 || Math.abs(z) == 2)) {
+                            ops.add(new BlockOp(bx + x, by + y, bz + z, Material.GLASS_PANE));
+                        } else {
+                            ops.add(new BlockOp(bx + x, by + y, bz + z, (y == keepH && (x + z) % 2 == 0) ? trimMat : wallMat));
+                        }
+                    } else if (y == keepH || (tier.ordinal() >= WealthTier.RICH.ordinal() && y == 6 && (Math.abs(x) > 1 || Math.abs(z) > 1))) {
+                        ops.add(new BlockOp(bx + x, by + y, bz + z, Material.DARK_OAK_PLANKS));
+                    }
+                }
+            }
+        }
+        // Collector Vault Chests inside Keep (West & East interior walls)
+        for (int z = -1; z <= 1; z++) {
+            ops.add(new BlockOp(bx - kh + 1, by + 1, bz + z, Material.CHEST));
+            ops.add(new BlockOp(bx + kh - 1, by + 1, bz + z, Material.CHEST));
+        }
+        ops.add(new BlockOp(bx, by + 1, bz - kh + 1, trimMat));
+        ops.add(new BlockOp(bx, by + 2, bz - kh + 1, Material.ENCHANTING_TABLE));
+        ops.add(new BlockOp(bx - 2, by + 4, bz, Material.LANTERN));
+        ops.add(new BlockOp(bx + 2, by + 4, bz, Material.LANTERN));
+
+        // 5. Market Bazaar (North-West District)
+        buildMarketStall(ops, bx - 11, by, bz - 9, Material.RED_WOOL, Material.WHITE_WOOL);
+        if (tier.ordinal() >= WealthTier.RICH.ordinal()) {
+            buildMarketStall(ops, bx - 21, by, bz - 9, Material.BLUE_WOOL, Material.YELLOW_WOOL);
+        }
+
+        // 6. Arcane Witch Hut / Sanctum (North-East District)
+        Location witchLoc = getWitchLocation(f);
+        buildWitchSanctum(ops, witchLoc.getBlockX(), by, witchLoc.getBlockZ(), tier);
+
+        // 7. Real Estate / House Broker Pavilion (South-East Plaza)
+        Location brokerLoc = getHouseBrokerLocation(f);
+        buildBrokerBooth(ops, brokerLoc.getBlockX(), by, brokerLoc.getBlockZ(), trimMat);
+
+        // 8. Lumber & Supply Camp (Outer North-West)
+        Location lumber = getLumberYardLocation(f);
+        buildLumberYard(ops, lumber.getBlockX(), by, lumber.getBlockZ());
+
+        // 9. Quarry & Mine Shaft (Outer North-East)
+        Location mine = getMineLocation(f);
+        buildMineShaft(ops, mine.getBlockX(), by, mine.getBlockZ(), tier);
+
+        // 10. 4 Purchasable Residential Plots (+ Pre-built Civilian Townhomes on higher tiers)
+        for (int i = 0; i < 4; i++) {
+            Location plot = getPlotCenter(f, i);
+            if (f.houseOwners.containsKey(i)) {
+                appendPlayerHouseOps(ops, plot.getBlockX(), by, plot.getBlockZ(), i, f.houseOwnerNames.getOrDefault(i, "Owner"));
+            } else {
+                appendEmptyPlotOps(ops, plot.getBlockX(), by, plot.getBlockZ(), i);
+            }
+        }
+        if (tier.ordinal() >= WealthTier.SETTLER.ordinal()) {
+            appendPlayerHouseOps(ops, bx - 11, by, bz + 24, 0, "Citizen");
+            appendPlayerHouseOps(ops, bx + 11, by, bz + 24, 1, "Citizen");
+        }
+        if (tier.ordinal() >= WealthTier.RICH.ordinal()) {
+            appendPlayerHouseOps(ops, bx - 28, by, bz + 30, 1, "Guardhouse");
+            appendPlayerHouseOps(ops, bx + 28, by, bz + 30, 2, "Artisan");
+        }
+        if (tier == WealthTier.EMPIRE) {
+            appendPlayerHouseOps(ops, bx - 38, by, bz + 38, 2, "Noble");
+            appendPlayerHouseOps(ops, bx + 38, by, bz + 38, 3, "Commander");
+        }
+
+        // 11. Hidden Stash Barrels around the Kingdom
+        Map<Location, StashType> stashes = getStashLocations(f);
+        for (Location sLoc : stashes.keySet()) {
+            ops.add(new BlockOp(sLoc.getBlockX(), sLoc.getBlockY(), sLoc.getBlockZ(), Material.BARREL));
+        }
+
+        enqueueJob(new BuildJob(w, ops, () -> {
+            refillKeepChests(f);
+            for (int i = 0; i < 4; i++) {
+                if (f.houseOwners.containsKey(i)) {
+                    writeHouseSign(getPlotCenter(f, i), i, f.houseOwnerNames.getOrDefault(i, "Owner"));
+                } else {
+                    writeForSaleSign(getPlotCenter(f, i), i);
+                }
+            }
+        }));
     }
 
-    private static int gateHeight(Style st) {
-        return st.tier() == WealthTier.SETTLER ? 3 : 4;
+    public static void buildPlayerHouse(Faction f, int plotIndex, String ownerName) {
+        Location center = getPlotCenter(f, plotIndex);
+        if (center == null) return;
+        List<BlockOp> ops = new ArrayList<>();
+        appendPlayerHouseOps(ops, center.getBlockX(), f.home().getBlockY(), center.getBlockZ(), plotIndex, ownerName);
+        enqueueJob(new BuildJob(center.getWorld(), ops, () -> writeHouseSign(center, plotIndex, ownerName)));
     }
 
-    private static int keepRadius(Style st) {
-        return Math.max(3, st.radius() / 3);
+    // --------------------------------------------------------- District Builders
+
+    private static void buildWatchtower(List<BlockOp> ops, int cx, int by, int cz, int h, Material wall, Material trim) {
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                boolean edge = Math.abs(x) == 2 || Math.abs(z) == 2;
+                for (int y = 1; y <= h; y++) {
+                    if (edge) {
+                        if (y <= 2 && x == 0 && z == 2) continue;
+                        ops.add(new BlockOp(cx + x, by + y, cz + z, (y == h && (x + z) % 2 == 0) ? trim : wall));
+                    } else if (y == h - 1) {
+                        ops.add(new BlockOp(cx + x, by + y, cz + z, Material.OAK_PLANKS));
+                    }
+                }
+            }
+        }
+        ops.add(new BlockOp(cx, by + h, cz, Material.LANTERN));
     }
 
-    private static void walls(Painter p, Style st) {
-        int r = st.radius();
-        int h = st.wallHeight();
-        int t = st.wallThick();
-        int gateH = gateHeight(st);
+    private static void buildMarketStall(List<BlockOp> ops, int cx, int by, int cz, Material woolA, Material woolB) {
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -1; z <= 1; z++) {
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.COBBLESTONE));
+                boolean corner = Math.abs(x) == 2 && Math.abs(z) == 1;
+                if (corner) {
+                    ops.add(new BlockOp(cx + x, by + 1, cz + z, Material.OAK_FENCE));
+                    ops.add(new BlockOp(cx + x, by + 2, cz + z, Material.OAK_FENCE));
+                }
+                ops.add(new BlockOp(cx + x, by + 3, cz + z, (x % 2 == 0) ? woolA : woolB));
+            }
+        }
+        ops.add(new BlockOp(cx - 1, by + 1, cz + 1, Material.CRAFTING_TABLE));
+        ops.add(new BlockOp(cx + 1, by + 1, cz + 1, Material.BARREL));
+        ops.add(new BlockOp(cx, by + 2, cz + 1, Material.LANTERN));
+    }
+
+    private static void buildWitchSanctum(List<BlockOp> ops, int cx, int by, int cz, WealthTier tier) {
+        int r = tier.ordinal() >= WealthTier.RICH.ordinal() ? 4 : 3;
+        int h = tier.ordinal() >= WealthTier.RICH.ordinal() ? 8 : 5;
         for (int x = -r; x <= r; x++) {
             for (int z = -r; z <= r; z++) {
-                int d = Math.max(Math.abs(x), Math.abs(z));
-                if (d < r - t + 1) continue;
-                boolean gate = Math.abs(x) <= 1 && Math.abs(z) >= r - t + 1;
-                for (int y = gate ? gateH : 0; y < h; y++) p.set(x, y, z, st.pick(p.rng));
-                if (d == r && !gate && Math.floorMod(x + z, 2) == 0) { // battlements
-                    p.set(x, h, z, st.wall());
-                    if (st.tier() == WealthTier.EMPIRE) p.set(x, h + 1, z, st.wall());
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.MOSSY_COBBLESTONE));
+                boolean edge = Math.abs(x) == r || Math.abs(z) == r;
+                boolean door = z == r && x == 0;
+                for (int y = 1; y <= h; y++) {
+                    if (edge) {
+                        if (door && y <= 2) continue;
+                        ops.add(new BlockOp(cx + x, by + y, cz + z,
+                                (y == h || Math.abs(x) == r && Math.abs(z) == r) ? Material.DARK_OAK_LOG : Material.PURPLE_TERRACOTTA));
+                    } else if (y == h) {
+                        ops.add(new BlockOp(cx + x, by + y, cz + z, Material.DARK_OAK_PLANKS));
+                    }
                 }
             }
         }
-    }
-
-    private static void gatehouse(Painter p, Style st, int side) {
-        int r = st.radius();
-        int t = st.wallThick();
-        int h = st.wallHeight();
-        int gateH = gateHeight(st);
-        int outer = side * r;
-
-        for (int k = 0; k < t; k++) {
-            int z = side * (r - k);
-            for (int s = -1; s <= 1; s += 2) {
-                for (int y = 0; y < h; y++) p.set(s * 2, y, z, st.trim());
-            }
-            for (int x = -1; x <= 1; x++) p.set(x, gateH, z, st.trim()); // lintel
-        }
-        for (int s = -1; s <= 1; s += 2) {
-            p.set(s * 2, h, outer, st.accent());
-            p.set(s * 2, h + 1, outer, st.lamp());
-        }
-        if (st.tier() != WealthTier.SETTLER) { // raised portcullis
-            for (int x = -1; x <= 1; x++) {
-                p.bars(x, gateH - 1, outer);
-                if (st.tier() == WealthTier.EMPIRE) p.bars(x, gateH - 2, outer);
+        // Pointed witch roof
+        for (int x = -r + 1; x <= r - 1; x++) {
+            for (int z = -r + 1; z <= r - 1; z++) {
+                ops.add(new BlockOp(cx + x, by + h + 1, cz + z, Material.AMETHYST_BLOCK));
             }
         }
+        ops.add(new BlockOp(cx, by + h + 2, cz, Material.CRYING_OBSIDIAN));
+        ops.add(new BlockOp(cx, by + h + 3, cz, Material.SOUL_LANTERN));
+        ops.add(new BlockOp(cx - 1, by + 1, cz - 1, Material.BREWING_STAND));
+        ops.add(new BlockOp(cx + 1, by + 1, cz - 1, Material.CAULDRON));
+        ops.add(new BlockOp(cx, by + 1, cz - 1, Material.ENCHANTING_TABLE));
     }
 
-    private static void tower(Painter p, Style st, int sx, int sz) {
-        int ts = st.towerSize();
-        int r = st.radius();
-        int x1 = sx > 0 ? r - ts + 1 : -r;
-        int x2 = sx > 0 ? r : -r + ts - 1;
-        int z1 = sz > 0 ? r - ts + 1 : -r;
-        int z2 = sz > 0 ? r : -r + ts - 1;
-        int th = st.wallHeight() + st.towerExtra();
+    private static void buildBrokerBooth(List<BlockOp> ops, int cx, int by, int cz, Material trim) {
+        for (int x = -2; x <= 2; x++) {
+            for (int z = -2; z <= 2; z++) {
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.SMOOTH_STONE));
+                if (Math.abs(x) == 2 && Math.abs(z) == 2) {
+                    ops.add(new BlockOp(cx + x, by + 1, cz + z, Material.SPRUCE_FENCE));
+                    ops.add(new BlockOp(cx + x, by + 2, cz + z, Material.SPRUCE_FENCE));
+                }
+                ops.add(new BlockOp(cx + x, by + 3, cz + z, (Math.abs(x) <= 1 && Math.abs(z) <= 1) ? trim : Material.DARK_OAK_SLAB));
+            }
+        }
+        ops.add(new BlockOp(cx, by + 1, cz - 1, Material.LECTERN));
+        ops.add(new BlockOp(cx + 1, by + 2, cz + 2, Material.LANTERN));
+    }
 
-        for (int x = x1; x <= x2; x++) {
-            for (int z = z1; z <= z2; z++) {
-                boolean xEdge = x == x1 || x == x2;
-                boolean zEdge = z == z1 || z == z2;
-                boolean inside = !xEdge && !zEdge;
-                if (inside) p.set(x, -1, z, st.floorA());
-                for (int y = 0; y < th; y++) {
-                    if (inside) p.set(x, y, z, Material.AIR);
-                    else p.set(x, y, z, xEdge && zEdge ? st.trim() : st.pick(p.rng));
+    private static void buildLumberYard(List<BlockOp> ops, int cx, int by, int cz) {
+        for (int x = -3; x <= 3; x++) {
+            for (int z = -3; z <= 3; z++) {
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.COARSE_DIRT));
+            }
+        }
+        for (int x = -2; x <= 0; x++) {
+            ops.add(new BlockOp(cx + x, by + 1, cz - 2, Material.OAK_LOG));
+            ops.add(new BlockOp(cx + x, by + 1, cz - 1, Material.OAK_LOG));
+            ops.add(new BlockOp(cx + x, by + 2, cz - 2, Material.SPRUCE_LOG));
+        }
+        ops.add(new BlockOp(cx + 2, by + 1, cz - 2, Material.HAY_BLOCK));
+        ops.add(new BlockOp(cx + 2, by + 1, cz - 1, Material.HAY_BLOCK));
+        ops.add(new BlockOp(cx + 2, by + 1, cz + 1, Material.CAMPFIRE));
+        ops.add(new BlockOp(cx - 2, by + 1, cz + 2, Material.CRAFTING_TABLE));
+    }
+
+    private static void buildMineShaft(List<BlockOp> ops, int cx, int by, int cz, WealthTier tier) {
+        for (int x = -4; x <= 4; x++) {
+            for (int z = -4; z <= 4; z++) {
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.COBBLESTONE));
+            }
+        }
+        // Stone mound + ore veins around mine mouth
+        for (int x = -3; x <= 3; x++) {
+            for (int y = 1; y <= 4; y++) {
+                if (Math.abs(x) <= 1 && y <= 2) continue;
+                Material m = Material.STONE;
+                if ((x + y) % 5 == 0) m = Material.IRON_ORE;
+                if (tier.ordinal() >= WealthTier.RICH.ordinal() && x == 2 && y == 2) m = Material.GOLD_ORE;
+                if (tier == WealthTier.EMPIRE && x == -2 && y == 2) m = Material.DIAMOND_ORE;
+                ops.add(new BlockOp(cx + x, by + y, cz - 3, m));
+            }
+        }
+        ops.add(new BlockOp(cx - 1, by + 1, cz - 2, Material.OAK_FENCE));
+        ops.add(new BlockOp(cx + 1, by + 1, cz - 2, Material.OAK_FENCE));
+        ops.add(new BlockOp(cx - 1, by + 2, cz - 2, Material.OAK_FENCE));
+        ops.add(new BlockOp(cx + 1, by + 2, cz - 2, Material.OAK_FENCE));
+        ops.add(new BlockOp(cx, by + 3, cz - 2, Material.LANTERN));
+        ops.add(new BlockOp(cx, by + 1, cz, Material.RAIL));
+        ops.add(new BlockOp(cx, by + 1, cz - 1, Material.RAIL));
+        ops.add(new BlockOp(cx + 2, by + 1, cz + 2, Material.BLAST_FURNACE));
+    }
+
+    private static void appendEmptyPlotOps(List<BlockOp> ops, int cx, int by, int cz, int plotIndex) {
+        int r = 3;
+        for (int x = -r; x <= r; x++) {
+            for (int z = -r; z <= r; z++) {
+                for (int y = 1; y <= 7; y++) ops.add(new BlockOp(cx + x, by + y, cz + z, Material.AIR));
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.GRASS_BLOCK));
+                if (Math.abs(x) == r || Math.abs(z) == r) {
+                    if (!(z == r && Math.abs(x) <= 1)) {
+                        ops.add(new BlockOp(cx + x, by + 1, cz + z, Material.OAK_FENCE));
+                    }
                 }
             }
         }
-
-        int midX = (x1 + x2) / 2;
-        int midZ = (z1 + z2) / 2;
-        int doorX = sx > 0 ? x1 : x2; // door faces the courtyard
-        p.set(doorX, 0, midZ, Material.AIR);
-        p.set(doorX, 1, midZ, Material.AIR);
-        p.set(midX, 0, midZ, st.lamp());
-
-        int outX = sx > 0 ? x2 : x1;
-        int outZ = sz > 0 ? z2 : z1;
-        for (int y : new int[]{3, th - 3}) { // arrow slits
-            p.bars(outX, y, midZ);
-            p.bars(midX, y, outZ);
-        }
-
-        int cap = pyramid(p, x1 - 1, z1 - 1, x2 + 1, z2 + 1, th - 1, st.roofStairs(), st.trim());
-        p.set(midX, cap + 1, midZ, st.lamp());
+        ops.add(new BlockOp(cx - r, by + 2, cz + r, Material.TORCH));
+        ops.add(new BlockOp(cx + r, by + 2, cz + r, Material.TORCH));
+        ops.add(new BlockOp(cx, by + 1, cz + r + 1, Material.OAK_SIGN));
     }
 
-    /** Stair-pyramid roof over an odd square; returns the y of the cap block. */
-    private static int pyramid(Painter p, int x1, int z1, int x2, int z2, int y, Material stair, Material cap) {
-        while (x1 < x2 && z1 < z2) {
-            for (int x = x1; x <= x2; x++) {
-                p.stairs(x, y, z1, stair, BlockFace.SOUTH);
-                p.stairs(x, y, z2, stair, BlockFace.NORTH);
-            }
-            for (int z = z1 + 1; z < z2; z++) {
-                p.stairs(x1, y, z, stair, BlockFace.EAST);
-                p.stairs(x2, y, z, stair, BlockFace.WEST);
-            }
-            x1++;
-            z1++;
-            x2--;
-            z2--;
-            y++;
-        }
-        if (x1 == x2 && z1 == z2) {
-            p.set(x1, y, z1, cap);
-            return y;
-        }
-        return y - 1;
-    }
-
-    /** Stair ramps up to the wall-walk (thick-walled tiers only). */
-    private static void ramps(Painter p, Style st) {
-        int h = st.wallHeight();
-        int z0 = -(h / 2);
-        for (int s = -1; s <= 1; s += 2) {
-            int x = s * (st.radius() - st.wallThick());
-            for (int k = 0; k < h; k++) {
-                int z = z0 + k;
-                for (int y = 0; y < k; y++) p.set(x, y, z, st.wall());
-                p.stairs(x, k, z, st.stairs(), BlockFace.SOUTH);
-            }
-        }
-    }
-
-    private static void keep(Painter p, Style st) {
-        int kr = keepRadius(st);
-        int kh = st.wallHeight() + 2;
-        boolean grand = st.tier() != WealthTier.SETTLER;
-        int doorHalf = grand ? 1 : 0;
-        int doorH = grand ? 4 : 3;
-
-        for (int x = -kr; x <= kr; x++) {
-            for (int z = -kr; z <= kr; z++) {
-                boolean edge = Math.abs(x) == kr || Math.abs(z) == kr;
-                boolean corner = Math.abs(x) == kr && Math.abs(z) == kr;
-                boolean door = z == kr && Math.abs(x) <= doorHalf;
-                p.set(x, -1, z, Math.floorMod(x + z, 2) == 0 ? st.floorA() : st.floorB());
-                if (!edge) continue;
-                for (int y = 0; y < kh; y++) {
-                    if (door && y < doorH) p.set(x, y, z, Material.AIR);
-                    else p.set(x, y, z, corner ? st.trim() : st.pick(p.rng));
-                }
-            }
-        }
-
-        // Barred windows on the north, east and west walls, flanking the door on the south
-        int[] offs = kr == 3 ? new int[]{0} : new int[]{-(kr - 2), kr - 2};
-        for (int o : offs) {
-            for (int y = 2; y <= 3; y++) {
-                p.bars(o, y, -kr);
-                p.bars(kr, y, o);
-                p.bars(-kr, y, o);
-            }
-        }
-        for (int s = -1; s <= 1; s += 2) {
-            for (int y = 2; y <= 3; y++) p.bars(s * (kr - 1), y, kr);
-        }
-
-        // Lamp pillars, throne-room carpet and treasure dais
-        for (int sx = -1; sx <= 1; sx += 2) {
-            for (int sz = -1; sz <= 1; sz += 2) {
-                int px = sx * (kr - 1);
-                int pz = sz * (kr - 1);
-                p.set(px, 0, pz, st.trim());
-                p.set(px, 1, pz, st.trim());
-                p.set(px, 2, pz, st.lamp());
-            }
-        }
-        for (int z = 1; z < kr; z++) p.set(0, 0, z, Material.RED_CARPET);
-        if (grand) {
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    boolean gold = dx == 0 && dz == 0 && st.tier() == WealthTier.EMPIRE;
-                    p.set(dx, -1, dz, gold ? Material.GOLD_BLOCK : st.trim());
-                }
-            }
-        }
-
-        int cap = pyramid(p, -kr - 1, -kr - 1, kr + 1, kr + 1, kh - 1, st.roofStairs(), st.trim());
-        p.set(0, cap + 1, 0, st.lamp());
-    }
-
-    // ------------------------------------------------------------------ courtyard life
-
-    private static void courtyard(Painter p, Style st) {
-        int r = st.radius();
-        int t = st.wallThick();
-        int kr = keepRadius(st);
-        int f = switch (st.tier()) {
-            case SETTLER -> 5;
-            case RICH -> 7;
-            default -> 8;
+    private static void appendPlayerHouseOps(List<BlockOp> ops, int cx, int by, int cz, int plotIndex, String owner) {
+        int r = 3;
+        int h = 4 + Math.min(3, plotIndex);
+        Material wall = switch (plotIndex) {
+            case 0 -> Material.OAK_PLANKS;
+            case 1 -> Material.STONE_BRICKS;
+            case 2 -> Material.BRICKS;
+            default -> Material.DEEPSLATE_BRICKS;
         };
-
-        if (st.tier() == WealthTier.SETTLER) {
-            well(p, st, f, -f);
-            stall(p, st, -f, -f, Material.CRAFTING_TABLE, Material.BARREL, Material.LOOM);
-            forge(p, st, f, f);
-            stall(p, st, -f, f, Material.HAY_BLOCK, Material.BARREL, Material.HAY_BLOCK);
-        } else {
-            int obeliskH = st.tier() == WealthTier.EMPIRE ? 6 : 4;
-            fountain(p, st, f, -f);
-            garden(p, -f, -f);
-            forge(p, st, f, f);
-            stall(p, st, -f, f, Material.CRAFTING_TABLE, Material.BARREL, Material.FLETCHING_TABLE);
-            obelisk(p, st, f, 0, obeliskH);
-            obelisk(p, st, -f, 0, obeliskH);
-        }
-
-        for (int dz = kr + 3; dz < r - t; dz += 3) { // lamp posts along the road
-            for (int sz = -1; sz <= 1; sz += 2) {
-                for (int sx = -1; sx <= 1; sx += 2) {
-                    for (int y = 0; y < 3; y++) p.set(sx * 2, y, sz * dz, st.trim());
-                    p.set(sx * 2, 3, sz * dz, st.lamp());
-                }
-            }
-        }
-    }
-
-    private static void well(Painter p, Style st, int wx, int wz) {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                boolean center = dx == 0 && dz == 0;
-                p.set(wx + dx, -1, wz + dz, center ? Material.WATER : Material.COBBLESTONE);
-                if (!center) p.set(wx + dx, 0, wz + dz, Material.COBBLESTONE);
-                if (Math.abs(dx) == 1 && Math.abs(dz) == 1) {
-                    p.set(wx + dx, 1, wz + dz, st.trim());
-                    p.set(wx + dx, 2, wz + dz, st.trim());
-                }
-                p.set(wx + dx, 3, wz + dz, st.roofSlab());
-            }
-        }
-        p.hanging(wx, 2, wz, st.lamp());
-    }
-
-    private static void fountain(Painter p, Style st, int fx, int fz) {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                boolean center = dx == 0 && dz == 0;
-                p.set(fx + dx, -1, fz + dz, center ? Material.WATER : st.trim());
-                p.set(fx + dx, 0, fz + dz, center ? Material.WATER : st.wall());
-                if (Math.abs(dx) == 1 && Math.abs(dz) == 1) {
-                    p.set(fx + dx, 1, fz + dz, st.trim());
-                    p.set(fx + dx, 2, fz + dz, st.lamp());
-                }
-            }
-        }
-    }
-
-    private static void garden(Painter p, int gx, int gz) {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                p.set(gx + dx, -1, gz + dz, Material.GRASS_BLOCK);
-                if (dx == 0 && dz == 0) {
-                    BlockData bush = Material.FLOWERING_AZALEA_LEAVES.createBlockData();
-                    if (bush instanceof Leaves leaves) leaves.setPersistent(true);
-                    p.data(gx, 0, gz, bush);
-                    p.data(gx, 1, gz, bush);
-                } else if (p.rng.nextInt(100) < 70) {
-                    p.set(gx + dx, 0, gz + dz, FLOWERS[p.rng.nextInt(FLOWERS.length)]);
-                }
-            }
-        }
-    }
-
-    private static void forge(Painter p, Style st, int fx, int fz) {
-        int back = fz > 0 ? fz + 1 : fz - 1;
-        BlockFace toward = fz > 0 ? BlockFace.NORTH : BlockFace.SOUTH;
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) p.set(fx + dx, -1, fz + dz, st.floorB());
-        }
-        p.facing(fx - 1, 0, back, Material.FURNACE, toward);
-        p.facing(fx, 0, back, Material.BLAST_FURNACE, toward);
-        p.set(fx + 1, 0, back, Material.SMITHING_TABLE);
-        for (int y = 1; y <= 4; y++) p.set(fx, y, back, st.wall()); // chimney
-        p.set(fx, 5, back, Material.CAMPFIRE);                      // smoke
-        p.set(fx, 0, fz, Material.CAULDRON);
-        p.facing(fx - 1, 0, fz, Material.BARREL, BlockFace.UP);
-    }
-
-    private static void stall(Painter p, Style st, int sx, int sz, Material center, Material left, Material right) {
-        for (int dx = -1; dx <= 1; dx += 2) {
-            for (int dz = -1; dz <= 1; dz += 2) {
-                for (int y = 0; y < 3; y++) p.set(sx + dx, y, sz + dz, st.trim());
-            }
-        }
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) p.set(sx + dx, 3, sz + dz, st.roofSlab());
-        }
-        p.set(sx, 0, sz, center);
-        p.set(sx - 1, 0, sz, left);
-        p.set(sx + 1, 0, sz, right);
-        p.hanging(sx, 2, sz, st.lamp());
-    }
-
-    private static void obelisk(Painter p, Style st, int x, int z, int height) {
-        for (int y = 0; y < height; y++) p.set(x, y, z, y == 0 ? st.wall() : st.trim());
-        p.set(x, height, z, st.accent());
-        p.set(x, height + 1, z, st.lamp());
-    }
-
-    // ------------------------------------------------------------------ treasure
-
-    private static void placeTreasure(Painter p, WealthTier tier) {
-        p.facing(0, 0, 0, Material.CHEST, BlockFace.SOUTH);
-        fillLootChest(p.at(0, 0, 0), tier);
-        if (tier == WealthTier.RICH || tier == WealthTier.EMPIRE) {
-            p.facing(1, 0, 0, Material.CHEST, BlockFace.SOUTH);
-            fillLootChest(p.at(1, 0, 0), tier);
-        }
-    }
-
-    public static void fillLootChest(Block block, WealthTier tier) {
-        if (!(block.getState() instanceof Chest chest)) return;
-        Inventory inv = chest.getBlockInventory();
-        inv.clear();
-
-        int count = switch (tier) {
-            case POOR -> 4;
-            case SETTLER -> 6;
-            case RICH -> 9;
-            case EMPIRE -> 12;
+        Material roof = switch (plotIndex) {
+            case 0 -> Material.SPRUCE_PLANKS;
+            case 1 -> Material.DARK_OAK_PLANKS;
+            case 2 -> Material.MANGROVE_PLANKS;
+            default -> Material.QUARTZ_BLOCK;
         };
+        for (int x = -r; x <= r; x++) {
+            for (int z = -r; z <= r; z++) {
+                ops.add(new BlockOp(cx + x, by, cz + z, Material.SPRUCE_PLANKS));
+                boolean edge = Math.abs(x) == r || Math.abs(z) == r;
+                boolean door = z == r && x == 0;
+                for (int y = 1; y <= h; y++) {
+                    if (edge) {
+                        if (door && y <= 2) continue;
+                        if (!door && y == 2 && (x == 0 || z == 0)) {
+                            ops.add(new BlockOp(cx + x, by + y, cz + z, Material.GLASS_PANE));
+                        } else {
+                            ops.add(new BlockOp(cx + x, by + y, cz + z, (Math.abs(x) == r && Math.abs(z) == r) ? Material.OAK_LOG : wall));
+                        }
+                    } else if (y == h) {
+                        ops.add(new BlockOp(cx + x, by + y, cz + z, roof));
+                    } else {
+                        ops.add(new BlockOp(cx + x, by + y, cz + z, Material.AIR));
+                    }
+                }
+            }
+        }
+        ops.add(new BlockOp(cx - 2, by + 1, cz - 2, Material.RED_BED));
+        ops.add(new BlockOp(cx + 2, by + 1, cz - 2, Material.CHEST));
+        ops.add(new BlockOp(cx + 1, by + 1, cz - 2, Material.CRAFTING_TABLE));
+        ops.add(new BlockOp(cx - 1, by + 1, cz - 2, Material.FURNACE));
+        ops.add(new BlockOp(cx, by + 3, cz, Material.LANTERN));
+        ops.add(new BlockOp(cx + 1, by + 1, cz + r + 1, Material.OAK_SIGN));
+    }
 
-        List<Integer> slots = new ArrayList<>();
-        for (int i = 0; i < inv.getSize(); i++) slots.add(i);
-        Collections.shuffle(slots, RNG);
-        for (int i = 0; i < Math.min(count, slots.size()); i++) {
-            inv.setItem(slots.get(i), randomLoot(tier));
+    private static void writeForSaleSign(Location center, int plotIndex) {
+        if (center == null) return;
+        Block b = center.getWorld().getBlockAt(center.getBlockX(), center.getBlockY(), center.getBlockZ() + 4);
+        if (b.getState() instanceof Sign sign) {
+            sign.getSide(Side.FRONT).line(0, Component.text("[FOR SALE]", NamedTextColor.GREEN));
+            sign.getSide(Side.FRONT).line(1, Component.text("Plot #" + (plotIndex + 1), NamedTextColor.GOLD));
+            sign.getSide(Side.FRONT).line(2, Component.text("Talk to Realtor", NamedTextColor.GRAY));
+            sign.update();
         }
     }
 
-    private static ItemStack randomLoot(WealthTier tier) {
-        return switch (tier) {
-            case POOR -> switch (RNG.nextInt(4)) {
-                case 0 -> new ItemStack(Material.IRON_INGOT, 3 + RNG.nextInt(5));
-                case 1 -> new ItemStack(Material.COOKED_BEEF, 6 + RNG.nextInt(8));
-                case 2 -> new ItemStack(Material.EMERALD, 1 + RNG.nextInt(3));
-                default -> new ItemStack(Material.GOLDEN_APPLE, 1);
-            };
-            case SETTLER -> switch (RNG.nextInt(4)) {
-                case 0 -> new ItemStack(Material.DIAMOND, 1 + RNG.nextInt(3));
-                case 1 -> new ItemStack(Material.GOLDEN_APPLE, 2 + RNG.nextInt(2));
-                case 2 -> new ItemStack(Material.EXPERIENCE_BOTTLE, 8 + RNG.nextInt(8));
-                default -> enchanted(Material.IRON_SWORD, Enchantment.SHARPNESS, 2);
-            };
-            case RICH -> switch (RNG.nextInt(4)) {
-                case 0 -> new ItemStack(Material.DIAMOND, 4 + RNG.nextInt(6));
-                case 1 -> new ItemStack(Material.GOLDEN_APPLE, 4 + RNG.nextInt(4));
-                case 2 -> new ItemStack(Material.TOTEM_OF_UNDYING, 1);
-                default -> enchanted(Material.DIAMOND_CHESTPLATE, Enchantment.PROTECTION, 3);
-            };
-            case EMPIRE -> switch (RNG.nextInt(5)) {
-                case 0 -> new ItemStack(Material.NETHERITE_SCRAP, 1 + RNG.nextInt(3));
-                case 1 -> new ItemStack(Material.ENCHANTED_GOLDEN_APPLE, 1);
-                case 2 -> new ItemStack(Material.TOTEM_OF_UNDYING, 1);
-                case 3 -> new ItemStack(Material.DIAMOND_BLOCK, 1 + RNG.nextInt(2));
-                default -> enchanted(Material.NETHERITE_SWORD, Enchantment.SHARPNESS, 4);
-            };
-        };
+    private static void writeHouseSign(Location center, int plotIndex, String owner) {
+        if (center == null) return;
+        Block b = center.getWorld().getBlockAt(center.getBlockX() + 1, center.getBlockY(), center.getBlockZ() + 4);
+        if (b.getState() instanceof Sign sign) {
+            sign.getSide(Side.FRONT).line(0, Component.text("[Plot #" + (plotIndex + 1) + "]", NamedTextColor.GOLD));
+            sign.getSide(Side.FRONT).line(1, Component.text(owner, NamedTextColor.AQUA));
+            sign.update();
+        }
     }
 
-    private static ItemStack enchanted(Material mat, Enchantment ench, int lvl) {
-        ItemStack item = new ItemStack(mat);
-        item.addUnsafeEnchantment(ench, lvl);
-        return item;
+    // --------------------------------------------------------- Stash Barrels & Chest Refilling
+
+    public static Map<Location, StashType> getStashLocations(Faction f) {
+        Map<Location, StashType> map = new LinkedHashMap<>();
+        Location h = f.home();
+        if (h == null) return map;
+        World w = h.getWorld();
+        int bx = h.getBlockX(), by = h.getBlockY(), bz = h.getBlockZ();
+        int r = radius(f.tier());
+
+        Location mine = getMineLocation(f);
+        map.put(new Location(w, mine.getBlockX() - 3, by + 1, mine.getBlockZ() + 2), StashType.MINER);
+
+        Location witch = getWitchLocation(f);
+        map.put(new Location(w, witch.getBlockX() + 2, by + 1, witch.getBlockZ() - 2), StashType.WITCH);
+
+        map.put(new Location(w, bx - 13, by + 1, bz - 10), StashType.MERCHANT);
+        map.put(new Location(w, bx - r + 3, by + 1, bz - r + 3), StashType.ARMORY);
+        map.put(new Location(w, bx + r - 3, by + 1, bz + r - 3), StashType.SMUGGLER);
+
+        if (f.tier().ordinal() >= WealthTier.SETTLER.ordinal()) {
+            map.put(new Location(w, bx - r + 3, by + 1, bz + r - 3), StashType.SMUGGLER);
+        }
+        if (f.tier().ordinal() >= WealthTier.RICH.ordinal()) {
+            map.put(new Location(w, bx + r - 3, by + 1, bz - r + 3), StashType.ARMORY);
+            map.put(new Location(w, bx - 23, by + 1, bz - 10), StashType.MERCHANT);
+        }
+        if (f.tier() == WealthTier.EMPIRE) {
+            map.put(new Location(w, bx - 4, by + 1, bz + 12), StashType.SMUGGLER);
+            map.put(new Location(w, bx + 4, by + 1, bz - 14), StashType.ARMORY);
+        }
+        return map;
+    }
+
+    public static void refillKeepChests(Faction f) {
+        Location h = f.home();
+        if (h == null) return;
+        WealthTier tier = f.tier();
+        Random rng = new Random();
+
+        // Keep chests: add modest base supplies only if nearly empty so collector deposits aren't wiped
+        for (Location cLoc : getCollectorChestLocations(f)) {
+            Block b = cLoc.getBlock();
+            if (b.getState() instanceof Container chest) {
+                Inventory inv = chest.getInventory();
+                if (inv.firstEmpty() != -1 && countItems(inv) < 4) {
+                    fillKeepSupplies(inv, tier, rng);
+                }
+            }
+        }
+
+        // Hidden Stash Barrels around the kingdom
+        for (Map.Entry<Location, StashType> e : getStashLocations(f).entrySet()) {
+            Block b = e.getKey().getBlock();
+            if (b.getState() instanceof Container barrel) {
+                Inventory inv = barrel.getInventory();
+                if (inv.isEmpty()) fillStashBarrel(inv, e.getValue(), tier, rng);
+            }
+        }
+    }
+
+    private static int countItems(Inventory inv) {
+        int count = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType() != Material.AIR) count++;
+        return count;
+    }
+
+    private static void fillKeepSupplies(Inventory inv, WealthTier tier, Random rng) {
+        inv.addItem(new ItemStack(Material.BREAD, 6 + rng.nextInt(8)));
+        inv.addItem(new ItemStack(Material.ARROW, 12 + rng.nextInt(16)));
+        switch (tier) {
+            case POOR -> {
+                inv.addItem(new ItemStack(Material.IRON_INGOT, 3 + rng.nextInt(4)));
+                inv.addItem(new ItemStack(Material.OAK_LOG, 8));
+            }
+            case SETTLER -> {
+                inv.addItem(new ItemStack(Material.IRON_INGOT, 6 + rng.nextInt(6)));
+                inv.addItem(new ItemStack(Material.EMERALD, 3 + rng.nextInt(5)));
+            }
+            case RICH -> {
+                inv.addItem(new ItemStack(Material.DIAMOND, 2 + rng.nextInt(4)));
+                inv.addItem(new ItemStack(Material.GOLDEN_APPLE, 2 + rng.nextInt(3)));
+                inv.addItem(new ItemStack(Material.EMERALD, 8 + rng.nextInt(8)));
+            }
+            case EMPIRE -> {
+                inv.addItem(new ItemStack(Material.DIAMOND, 5 + rng.nextInt(6)));
+                inv.addItem(new ItemStack(Material.NETHERITE_SCRAP, 1 + rng.nextInt(2)));
+                inv.addItem(new ItemStack(Material.GOLDEN_APPLE, 4 + rng.nextInt(4)));
+            }
+        }
+    }
+
+    private static void fillStashBarrel(Inventory inv, StashType type, WealthTier tier, Random rng) {
+        int mult = 1 + tier.ordinal();
+        switch (type) {
+            case MINER -> {
+                inv.addItem(new ItemStack(Material.COAL, 8 * mult));
+                inv.addItem(new ItemStack(Material.RAW_IRON, 4 * mult));
+                inv.addItem(new ItemStack(Material.TNT, 1 + tier.ordinal()));
+                if (tier.ordinal() >= 2) inv.addItem(new ItemStack(Material.DIAMOND, 1 + rng.nextInt(3)));
+            }
+            case WITCH -> {
+                inv.addItem(new ItemStack(Material.EXPERIENCE_BOTTLE, 4 * mult));
+                inv.addItem(new ItemStack(Material.LAPIS_LAZULI, 6 * mult));
+                inv.addItem(new ItemStack(Material.BLAZE_POWDER, 2 * mult));
+                inv.addItem(makePotion(PotionType.STRONG_HEALING));
+                if (tier.ordinal() >= 2) inv.addItem(enchantedBook(Enchantment.UNBREAKING, 2 + rng.nextInt(2)));
+            }
+            case SMUGGLER -> {
+                inv.addItem(new ItemStack(Material.ENDER_PEARL, 1 + tier.ordinal()));
+                inv.addItem(new ItemStack(Material.EMERALD, 4 * mult));
+                inv.addItem(new ItemStack(Material.GOLDEN_APPLE, 1 + tier.ordinal()));
+                if (tier == WealthTier.EMPIRE) inv.addItem(new ItemStack(Material.TOTEM_OF_UNDYING, 1));
+            }
+            case ARMORY -> {
+                inv.addItem(new ItemStack(Material.ARROW, 16 * mult));
+                inv.addItem(new ItemStack(Material.SHIELD, 1));
+                inv.addItem(new ItemStack(tier.ordinal() >= 2 ? Material.DIAMOND_SWORD : Material.IRON_SWORD, 1));
+                if (tier.ordinal() >= 2) inv.addItem(enchantedBook(Enchantment.SHARPNESS, 2 + rng.nextInt(3)));
+            }
+            case MERCHANT -> {
+                inv.addItem(new ItemStack(Material.EMERALD, 5 * mult));
+                inv.addItem(new ItemStack(Material.GOLDEN_CARROT, 6 * mult));
+                inv.addItem(new ItemStack(Material.GOLD_INGOT, 3 * mult));
+            }
+        }
+    }
+
+    private static ItemStack makePotion(PotionType type) {
+        ItemStack pot = new ItemStack(Material.POTION);
+        if (pot.getItemMeta() instanceof PotionMeta pm) {
+            pm.setBasePotionType(type);
+            pot.setItemMeta(pm);
+        }
+        return pot;
+    }
+
+    private static ItemStack enchantedBook(Enchantment ench, int lvl) {
+        ItemStack book = new ItemStack(Material.ENCHANTED_BOOK);
+        if (book.getItemMeta() instanceof EnchantmentStorageMeta meta) {
+            meta.addStoredEnchant(ench, lvl, true);
+            book.setItemMeta(meta);
+        }
+        return book;
+    }
+
+    // --------------------------------------------------------- Batched Block Queue
+
+    private static void enqueueJob(BuildJob job) {
+        if (pluginRef == null || !pluginRef.isEnabled()) {
+            for (BlockOp op : job.ops) job.world.getBlockAt(op.x, op.y, op.z).setType(op.mat, false);
+            if (job.onComplete != null) job.onComplete.run();
+            return;
+        }
+        JOB_QUEUE.add(job);
+        if (queueTask == null || queueTask.isCancelled()) {
+            queueTask = Bukkit.getScheduler().runTaskTimer(pluginRef, () -> {
+                int budget = 4500;
+                while (budget > 0 && !JOB_QUEUE.isEmpty()) {
+                    BuildJob cur = JOB_QUEUE.peek();
+                    while (budget > 0 && cur.index < cur.ops.size()) {
+                        BlockOp op = cur.ops.get(cur.index++);
+                        Block b = cur.world.getBlockAt(op.x, op.y, op.z);
+                        if (b.getType() != op.mat) {
+                            b.setType(op.mat, false);
+                            budget--;
+                        }
+                    }
+                    if (cur.index >= cur.ops.size()) {
+                        JOB_QUEUE.poll();
+                        if (cur.onComplete != null) cur.onComplete.run();
+                    }
+                }
+                if (JOB_QUEUE.isEmpty() && queueTask != null) {
+                    queueTask.cancel();
+                    queueTask = null;
+                }
+            }, 1L, 1L);
+        }
     }
 }
