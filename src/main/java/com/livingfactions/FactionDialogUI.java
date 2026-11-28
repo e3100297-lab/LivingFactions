@@ -29,12 +29,14 @@ public class FactionDialogUI {
     private final FactionManager fm;
     private final BotManager bm;
     private final WarAndAudioManager wam;
+    private final KingdomNpcUI npcUI;
 
-    public FactionDialogUI(LivingFactionsPlugin plugin, FactionManager fm, BotManager bm, WarAndAudioManager wam) {
+    public FactionDialogUI(LivingFactionsPlugin plugin, FactionManager fm, BotManager bm, WarAndAudioManager wam, KingdomNpcUI npcUI) {
         this.plugin = plugin;
         this.fm = fm;
         this.bm = bm;
         this.wam = wam;
+        this.npcUI = npcUI;
     }
 
     public static boolean isBedrock(Player p) {
