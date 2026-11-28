@@ -7,9 +7,9 @@ import net.citizensnpcs.api.npc.MemoryNPCDataStore;
 import net.citizensnpcs.api.npc.NPC;
 import net.citizensnpcs.api.npc.NPCRegistry;
 import net.citizensnpcs.api.trait.trait.Equipment;
+import net.citizensnpcs.trait.LookClose;
 import net.citizensnpcs.trait.SkinTrait;
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.Container;
@@ -273,6 +273,9 @@ public class BotManager implements Listener {
             }
             if (role == BotRole.TRADER || role == BotRole.WITCH || role == BotRole.REALTOR) {
                 npc.setProtected(true);
+                LookClose lc = npc.getOrAddTrait(LookClose.class);
+                lc.lookClose(true);
+                lc.setRange(8);
             }
             npc.spawn(loc);
             if (npc.getEntity() instanceof LivingEntity le) {
@@ -295,6 +298,7 @@ public class BotManager implements Listener {
                 if (role == BotRole.TRADER || role == BotRole.WITCH || role == BotRole.REALTOR) {
                     le.setInvulnerable(true);
                     le.setAI(false);
+                    le.setRotation(loc.getYaw(), 0f);
                 }
                 configureStatsAndGear(le, null, f, role);
             }
@@ -397,10 +401,31 @@ public class BotManager implements Listener {
         LivingEntity le = b.entity();
         if (le == null) return;
 
-        // Keep Shopkeepers stationed politely at their counters
+        // Shopkeepers stay at their counters and face nearby players (or outward toward the plaza)
         if (b.isShopNpc()) {
             if (le.getLocation().distanceSquared(b.anchor) > 4.0) {
                 navigate(b, b.anchor, 1.0f);
+            } else {
+                Player nearest = null;
+                double best = 64.0;
+                for (Player pl : Bukkit.getOnlinePlayers()) {
+                    if (!pl.getWorld().equals(le.getWorld())) continue;
+                    double d = pl.getLocation().distanceSquared(le.getLocation());
+                    if (d < best) { best = d; nearest = pl; }
+                }
+                if (nearest != null) {
+                    if (b.citizensNpc != null) {
+                        b.citizensNpc.faceLocation(nearest.getEyeLocation());
+                    } else {
+                        double dx = nearest.getLocation().getX() - le.getLocation().getX();
+                        double dz = nearest.getLocation().getZ() - le.getLocation().getZ();
+                        le.setRotation((float) Math.toDegrees(Math.atan2(-dx, dz)), 0f);
+                    }
+                } else if (b.citizensNpc != null) {
+                    b.citizensNpc.faceLocation(b.anchor.clone().add(b.anchor.getDirection().multiply(4)));
+                } else {
+                    le.setRotation(b.anchor.getYaw(), 0f);
+                }
             }
             return;
         }
@@ -466,7 +491,6 @@ public class BotManager implements Listener {
             }
             if (now < b.nextWorkMs) return;
 
-            // Harvest animation + real collected items
             le.swingMainHand();
             site.getWorld().playSound(site,
                     b.role == BotRole.MINER ? Sound.BLOCK_STONE_BREAK : Sound.BLOCK_WOOD_BREAK,
@@ -488,7 +512,6 @@ public class BotManager implements Listener {
                 return;
             }
 
-            // Deposit collected items directly into Keep chest!
             depositIntoKeepChest(chests, b.carried);
             f.treasury += (b.role == BotRole.MINER ? 8 + f.tier().ordinal() * 6 : 5 + f.tier().ordinal() * 4);
             b.carried.clear();
