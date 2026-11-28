@@ -11,19 +11,30 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.Container;
+import org.bukkit.entity.EnderCrystal;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.TNTPrimed;
+import org.bukkit.entity.minecart.ExplosiveMinecart;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockIgniteEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityExplodeEvent;
+import org.bukkit.event.hanging.HangingBreakByEntityEvent;
+import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
+import org.bukkit.event.player.PlayerBucketEmptyEvent;
+import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -138,8 +149,23 @@ public class KingdomMechanicsManager implements Listener {
     }
 
     // =========================================================================
-    // CHUNK BLOCK & EXPLOSION PROTECTION
+    // CHUNK BLOCK, GRIEF & EXPLOSION PROTECTION
     // =========================================================================
+
+    /** Shared rule for bucket/ignite/armor-stand/item-frame actions: Members of the owner, or active war. */
+    private boolean mayBuildAt(Player p, Location loc) {
+        if (p.isOp()) return true;
+        Faction owner = fm.getFactionAt(loc);
+        if (owner == null) return true;
+        Faction pFac = fm.getPlayerFaction(p.getUniqueId());
+        if (pFac == owner) return owner.hasRole(p.getUniqueId(), FactionRole.MEMBER);
+        return fm.isAtWar(pFac, owner);
+    }
+
+    private void denyProtected(Player p, Location loc) {
+        Faction owner = fm.getFactionAt(loc);
+        p.sendActionBar(Component.text("⛔ Protected by " + (owner == null ? "this kingdom" : owner.name) + "!", NamedTextColor.RED));
+    }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent e) {
@@ -158,7 +184,8 @@ public class KingdomMechanicsManager implements Listener {
                 return;
             }
             // Protect Keep vault blocks from accidental breaking unless General+
-            if (owner.home() != null && loc.distanceSquared(owner.home()) <= 120
+            Location home = owner.home();
+            if (home != null && home.getWorld().equals(loc.getWorld()) && loc.distanceSquared(home) <= 120
                     && !owner.hasRole(p.getUniqueId(), FactionRole.GENERAL)) {
                 e.setCancelled(true);
                 p.sendActionBar(Component.text("⛔ Only Generals & Leader can modify the Central Keep!", NamedTextColor.YELLOW));
@@ -170,7 +197,8 @@ public class KingdomMechanicsManager implements Listener {
             // At war: allow siege breaching!
             if (bm != null) {
                 bm.addThreat(owner, p, 5);
-                if (owner.home() != null && loc.distanceSquared(owner.home()) <= 900) {
+                Location home = owner.home();
+                if (home != null && home.getWorld().equals(loc.getWorld()) && loc.distanceSquared(home) <= 900) {
                     bm.triggerAlarm(owner, loc, p);
                 }
             }
@@ -206,27 +234,83 @@ public class KingdomMechanicsManager implements Listener {
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBucketEmpty(PlayerBucketEmptyEvent e) {
+        if (mayBuildAt(e.getPlayer(), e.getBlock().getLocation())) return;
+        e.setCancelled(true);
+        denyProtected(e.getPlayer(), e.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBucketFill(PlayerBucketFillEvent e) {
+        if (mayBuildAt(e.getPlayer(), e.getBlock().getLocation())) return;
+        e.setCancelled(true);
+        denyProtected(e.getPlayer(), e.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onIgnite(BlockIgniteEvent e) {
+        Player igniter = e.getPlayer();
+        if (igniter != null) {
+            if (mayBuildAt(igniter, e.getBlock().getLocation())) return;
+            e.setCancelled(true);
+            denyProtected(igniter, e.getBlock().getLocation());
+            return;
+        }
+        // Lava / spreading fire must not burn peaceful kingdoms
+        BlockIgniteEvent.IgniteCause cause = e.getCause();
+        if (cause == BlockIgniteEvent.IgniteCause.SPREAD || cause == BlockIgniteEvent.IgniteCause.LAVA) {
+            Faction owner = fm.getFactionAt(e.getBlock().getLocation());
+            if (owner != null && owner.wars.isEmpty()) e.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onBurn(BlockBurnEvent e) {
+        Faction owner = fm.getFactionAt(e.getBlock().getLocation());
+        if (owner != null && owner.wars.isEmpty()) e.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onHangingBreak(HangingBreakByEntityEvent e) {
+        if (!(e.getRemover() instanceof Player p)) return;
+        if (mayBuildAt(p, e.getEntity().getLocation())) return;
+        e.setCancelled(true);
+        denyProtected(p, e.getEntity().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
+    public void onArmorStand(PlayerArmorStandManipulateEvent e) {
+        if (mayBuildAt(e.getPlayer(), e.getRightClicked().getLocation())) return;
+        e.setCancelled(true);
+        denyProtected(e.getPlayer(), e.getRightClicked().getLocation());
+    }
+
+    /** Only deliberate siege weapons (TNT, TNT minecarts, end crystals) can blast a kingdom at war. */
+    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent e) {
-        filterProtectedExplosion(e.blockList());
+        Entity src = e.getEntity();
+        boolean siegeWeapon = src instanceof TNTPrimed || src instanceof ExplosiveMinecart || src instanceof EnderCrystal;
+        filterProtectedExplosion(e.blockList(), siegeWeapon);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent e) {
-        filterProtectedExplosion(e.blockList());
+        filterProtectedExplosion(e.blockList(), true); // respawn anchors / beds count as siege tools
     }
 
-    private void filterProtectedExplosion(List<Block> blocks) {
+    private void filterProtectedExplosion(List<Block> blocks, boolean siegeWeapon) {
         blocks.removeIf(b -> {
             Faction owner = fm.getFactionAt(b.getLocation());
-            // Explosions only damage claimed chunks if that faction is actively at war
-            return owner != null && owner.wars.isEmpty();
+            if (owner == null) return false;
+            return !(siegeWeapon && !owner.wars.isEmpty());
         });
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onContainerInteract(PlayerInteractEvent e) {
         if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) return;
-        if (!(e.getClickedBlock().getState() instanceof Container)) return;
+        if (e.getHand() != EquipmentSlot.HAND) return; // the event fires once per hand
+        if (!(e.getClickedBlock().getState(false) instanceof Container)) return;
 
         Player p = e.getPlayer();
         if (p.isOp()) return;
@@ -250,6 +334,7 @@ public class KingdomMechanicsManager implements Listener {
         if (stealth) {
             if (isSpottedByGuard(owner, loc)) {
                 revealStealth(p, owner);
+                e.setCancelled(true); // cover blown: the vault stays shut this time
             } else {
                 long now = System.currentTimeMillis();
                 if (now - lastHeistLootAt.getOrDefault(p.getUniqueId(), 0L) >= 12_000L) {
@@ -282,17 +367,20 @@ public class KingdomMechanicsManager implements Listener {
     // TERRITORY BORDER TITLE POPUPS
     // =========================================================================
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     public void onPlayerMove(PlayerMoveEvent e) {
-        if (e.getTo() == null) return;
-        if (e.getFrom().getChunk().getX() == e.getTo().getChunk().getX()
-                && e.getFrom().getChunk().getZ() == e.getTo().getChunk().getZ()
-                && e.getFrom().getWorld().equals(e.getTo().getWorld())) {
+        Location from = e.getFrom();
+        Location to = e.getTo();
+        if (to == null) return;
+        // Cheap chunk comparison (no Chunk objects) - this event fires constantly
+        if ((from.getBlockX() >> 4) == (to.getBlockX() >> 4)
+                && (from.getBlockZ() >> 4) == (to.getBlockZ() >> 4)
+                && from.getWorld().equals(to.getWorld())) {
             return;
         }
 
         Player p = e.getPlayer();
-        Faction nowFac = fm.getFactionAt(e.getTo());
+        Faction nowFac = fm.getFactionAt(to);
         String nowName = nowFac == null ? "" : nowFac.name;
         String prevName = lastTerritory.getOrDefault(p.getUniqueId(), "");
 
@@ -323,6 +411,14 @@ public class KingdomMechanicsManager implements Listener {
 
         p.showTitle(Title.title(main, sub, Title.Times.times(
                 Duration.ofMillis(250), Duration.ofMillis(1700), Duration.ofMillis(450))));
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        UUID id = e.getPlayer().getUniqueId();
+        lastTerritory.remove(id);
+        stealthMissionUntil.remove(id);
+        lastHeistLootAt.remove(id);
     }
 
     // =========================================================================
@@ -452,20 +548,26 @@ public class KingdomMechanicsManager implements Listener {
         if (fm.isAtWar(mine, target)) return "Cannot trade with an enemy faction while at war!";
         if (offerAmt <= 0 || reqAmt <= 0) return "Trade amounts must be positive.";
 
+        long nowMs = System.currentTimeMillis();
+        pendingTrades.values().removeIf(t -> t.expiresAt < nowMs);
+
         // Verify sender/faction actually has the offered good
         if (!hasGood(sender, mine, offerGood, offerAmt)) {
             return "Insufficient " + offerGood.display + " (need " + offerAmt + ").";
         }
 
-        // AI-led Faction evaluates deal automatically (Allies get a 25% discount!)
+        // AI-led Faction evaluates deal automatically.
+        // The AI always buys low and sells high (allies trade at fair value), so no buy/sell loop can print money.
         if (target.bot && !target.isPlayerLed()) {
-            double offerVal = offerAmt * offerGood.unitValue * (fm.isAllied(mine, target) ? 1.25 : 1.0);
-            double reqVal = reqAmt * reqGood.unitValue;
+            boolean allied = fm.isAllied(mine, target);
+            double offerVal = offerAmt * offerGood.unitValue * (allied ? 1.00 : 0.90);
+            double reqVal = reqAmt * reqGood.unitValue * (allied ? 1.00 : 1.10);
             if (reqGood == TradeGood.TREASURY && target.treasury < reqAmt) {
                 return target.name + " doesn't have $" + reqAmt + " in its treasury right now.";
             }
-            if (offerVal < reqVal * 0.90) {
-                return target.name + " rejected the deal! (Offer value $" + (int) offerVal + " vs requested $" + (int) reqVal + ")";
+            if (offerVal < reqVal) {
+                return target.name + " rejected the deal! (They value your offer at $" + (int) offerVal
+                        + " but want $" + (int) reqVal + " for theirs)";
             }
 
             takeGood(sender, mine, offerGood, offerAmt);
@@ -483,7 +585,10 @@ public class KingdomMechanicsManager implements Listener {
         }
 
         // Player-led Faction receives live trade proposal
-        String id = "T" + (1000 + rng.nextInt(9000));
+        String id;
+        do {
+            id = "T" + (1000 + rng.nextInt(9000));
+        } while (pendingTrades.containsKey(id));
         TradeOffer offer = new TradeOffer(id, mine.name, target.name, sender.getUniqueId(), offerGood, offerAmt, reqGood, reqAmt);
         pendingTrades.put(id, offer);
 
@@ -508,13 +613,23 @@ public class KingdomMechanicsManager implements Listener {
         }
         Faction toFac = fm.get(offer.toFaction);
         Faction fromFac = fm.get(offer.fromFaction);
-        if (toFac == null || fromFac == null) return "Faction no longer exists.";
+        if (toFac == null || fromFac == null) {
+            pendingTrades.remove(tradeId);
+            return "Faction no longer exists.";
+        }
         if (fm.getPlayerFaction(acceptor.getUniqueId()) != toFac || !toFac.hasRole(acceptor.getUniqueId(), FactionRole.OFFICER)) {
             return "Only Officers+ of " + toFac.name + " can accept this trade.";
         }
+        if (fm.isAtWar(fromFac, toFac)) {
+            pendingTrades.remove(tradeId);
+            return "Cannot trade while the factions are at war.";
+        }
+
+        // Any physical item in the deal needs the proposer online, otherwise items would vanish
+        boolean physical = offer.offerGood != TradeGood.TREASURY || offer.requestGood != TradeGood.TREASURY;
         Player proposer = Bukkit.getPlayer(offer.proposerId);
-        if (offer.offerGood != TradeGood.TREASURY && (proposer == null || !proposer.isOnline())) {
-            return "Proposing player must be online to hand over physical items.";
+        if (physical && (proposer == null || !proposer.isOnline())) {
+            return "The proposing player must be online to complete a trade that involves items.";
         }
         if (!hasGood(proposer, fromFac, offer.offerGood, offer.offerAmount)) {
             return fromFac.name + " no longer has " + offer.offerAmount + "x " + offer.offerGood.display + "!";
