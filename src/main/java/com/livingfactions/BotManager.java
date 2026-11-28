@@ -227,7 +227,10 @@ public class BotManager implements Listener {
         BotEntry b = entityLookup.get(e.getUniqueId());
         return (b == null || b.isShopNpc()) ? null : b.faction;
     }
-
+    public boolean isGuardBot(Entity e) {
+    BotEntry b = entityLookup.get(e.getUniqueId());
+    return b != null && b.isCombatant() && b.role != BotRole.STEALTH;
+}
     public boolean isBoss(Entity e) { return bossByEntity.containsKey(e.getUniqueId()); }
 
     public Faction getBossFaction(Entity e) {
