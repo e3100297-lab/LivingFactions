@@ -179,7 +179,14 @@ public class BaseBuilder {
                 h.getBlockY() + 1,
                 h.getBlockZ() + offsets[idx][1] + 0.5);
     }
-
+private static int plazaOffsetZ(WealthTier tier) {
+     return switch (tier) {
+         case POOR -> 12;
+         case SETTLER -> 15;
+         case RICH -> 19;
+         case EMPIRE -> 23;
+     };
+ }
     public static List<Location> getCivilianHangouts(Faction f) {
         Location h = f.home();
         if (h == null) return Collections.emptyList();
@@ -187,7 +194,7 @@ public class BaseBuilder {
         int bx = h.getBlockX(), by = h.getBlockY(), bz = h.getBlockZ();
         World w = h.getWorld();
         List<Location> list = new ArrayList<>();
-        list.add(new Location(w, bx + 0.5, by + 1, bz + kh + 6.5));
+        list.add(new Location(w, bx + 0.5, by + 1, bz + plazaOffsetZ(f.tier()) + 0.5));
         list.addAll(getTraderLocations(f));
         list.add(getHouseBrokerLocation(f));
         for (int i = 0; i < 4; i++) list.add(getPlotCenter(f, i));
@@ -442,7 +449,7 @@ public class BaseBuilder {
         }
 
         // 2. Central Plaza & Signature Monument / Fountain
-        buildGrandPlaza(c, bx, by, bz + kh + 6, tier, p);
+        buildGrandPlaza(c, bx, by, bz + plazaOffsetZ(tier), tier, p);
 
         // 3. Outer Fortress Walls, Buttresses, Gatehouses & Corner Bastion Spires
         buildFortressWallsAndTowers(c, bx, by, bz, r, tier, p);
@@ -585,7 +592,7 @@ public class BaseBuilder {
     // --------------------------------------------------------- Plaza Fountain / Monument
 
     private static void buildGrandPlaza(Canvas c, int cx, int by, int cz, WealthTier tier, Palette p) {
-        int pr = tier == WealthTier.POOR ? 4 : (tier == WealthTier.SETTLER ? 5 : 6);
+        int pr = tier == WealthTier.POOR ? 3 : (tier == WealthTier.SETTLER ? 4 : 5);
         for (int x = -pr; x <= pr; x++) {
             for (int z = -pr; z <= pr; z++) {
                 if (x * x + z * z <= pr * pr + 2) {
