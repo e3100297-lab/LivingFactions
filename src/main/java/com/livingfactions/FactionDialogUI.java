@@ -13,6 +13,7 @@ import net.kyori.adventure.text.event.ClickCallback;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -144,7 +145,26 @@ public class FactionDialogUI {
                         openMainMenu(player);
                     })
             ));
+            Integer ownedPlot = mine.getOwnedPlot(p.getUniqueId());
+            if (ownedPlot != null) {
+                actions.add(ActionButton.create(
+                        Component.text("Teleport to My House (Plot #" + (ownedPlot + 1) + ")", NamedTextColor.GREEN),
+                        null,
+                        160,
+                        run(p, player -> {
+                            Location loc = BaseBuilder.getPlotCenter(mine, ownedPlot);
+                            if (loc != null) player.teleport(loc.clone().add(0, 0.5, 4));
+                        })
+                ));
+            }
         }
+
+        actions.add(ActionButton.create(
+                Component.text("Claim PvP & Food Kit", NamedTextColor.AQUA, TextDecoration.BOLD),
+                Component.text("Gives armor, weapons, and food scaled to your faction's wealth tier!"),
+                160,
+                run(p, npcUI::giveStarterKit)
+        ));
 
         actions.add(ActionButton.create(
                 Component.text("Music & Audio Test", NamedTextColor.LIGHT_PURPLE),
