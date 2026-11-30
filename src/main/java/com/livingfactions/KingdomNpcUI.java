@@ -48,10 +48,6 @@ public class KingdomNpcUI {
         }, once());
     }
 
-    // =========================================================================
-    // 1. ARCANE ENCHANTING WITCH (Laugh + Book Shop + Random Enchant Reroller)
-    // =========================================================================
-
     public void openWitchMenu(Player p, Faction f) {
         playWitchLaugh(p);
         WealthTier tier = f.tier();
@@ -74,23 +70,12 @@ public class KingdomNpcUI {
         actions.add(ActionButton.create(
                 Component.text("✦ Reroll Random Enchant (3 XP + 2 Emeralds)", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD),
                 Component.text("Replaces enchants on your held item with 1-2 fresh random enchants!"),
-                210,
-                run(p, player -> {
-                    rerollHeldItem(player, f, false);
-                    openWitchMenu(player, f);
-                })
-        ));
+                210, run(p, player -> { rerollHeldItem(player, f, false); openWitchMenu(player, f); })));
         actions.add(ActionButton.create(
                 Component.text("✦ Add Bonus Enchant (5 XP + 4 Emeralds)", NamedTextColor.AQUA, TextDecoration.BOLD),
                 Component.text("Adds a random compatible non-conflicting enchant to your held item."),
-                210,
-                run(p, player -> {
-                    rerollHeldItem(player, f, true);
-                    openWitchMenu(player, f);
-                })
-        ));
+                210, run(p, player -> { rerollHeldItem(player, f, true); openWitchMenu(player, f); })));
 
-        // Enchanted Book Shop scaled by WealthTier
         addBookOffer(actions, p, f, Enchantment.SHARPNESS, 2, 4);
         addBookOffer(actions, p, f, Enchantment.PROTECTION, 2, 4);
         addBookOffer(actions, p, f, Enchantment.EFFICIENCY, 2, 3);
@@ -104,6 +89,8 @@ public class KingdomNpcUI {
         if (tier.ordinal() >= WealthTier.RICH.ordinal()) {
             addBookOffer(actions, p, f, Enchantment.SHARPNESS, 4, 12);
             addBookOffer(actions, p, f, Enchantment.PROTECTION, 4, 12);
+            addBookOffer(actions, p, f, Enchantment.DENSITY, 3, 11);
+            addBookOffer(actions, p, f, Enchantment.BREACH, 3, 13);
             addBookOffer(actions, p, f, Enchantment.FORTUNE, 3, 10);
             addBookOffer(actions, p, f, Enchantment.LOOTING, 3, 10);
         }
@@ -117,9 +104,7 @@ public class KingdomNpcUI {
         ActionButton close = ActionButton.create(Component.text("Close", NamedTextColor.WHITE), null, 140, null);
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(f.name + " — Arcane Witch", NamedTextColor.DARK_PURPLE, TextDecoration.BOLD))
-                        .canCloseWithEscape(true).pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(body).build())
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE).body(body).build())
                 .type(DialogType.multiAction(actions, close, 2)));
         p.showDialog(dialog);
     }
@@ -131,11 +116,8 @@ public class KingdomNpcUI {
 
     private void addBookOffer(List<ActionButton> actions, Player p, Faction f, Enchantment ench, int lvl, int emeraldCost) {
         String niceName = formatKey(ench.getKey().getKey()) + " " + roman(lvl);
-        actions.add(ActionButton.create(
-                Component.text("Book: " + niceName + " (" + emeraldCost + " Em)", NamedTextColor.GOLD),
-                null,
-                180,
-                run(p, player -> {
+        actions.add(ActionButton.create(Component.text("Book: " + niceName + " (" + emeraldCost + " Em)", NamedTextColor.GOLD),
+                null, 180, run(p, player -> {
                     if (!takeMat(player, Material.EMERALD, emeraldCost)) {
                         player.sendMessage(Component.text("Need " + emeraldCost + " Emeralds!", NamedTextColor.RED));
                         return;
@@ -149,8 +131,7 @@ public class KingdomNpcUI {
                     playWitchLaugh(player);
                     player.sendMessage(Component.text("Bought Enchanted Book (" + niceName + ")!", NamedTextColor.LIGHT_PURPLE));
                     openWitchMenu(player, f);
-                })
-        ));
+                })));
     }
 
     private void rerollHeldItem(Player p, Faction f, boolean addMode) {
@@ -159,8 +140,7 @@ public class KingdomNpcUI {
             p.sendMessage(Component.text("Hold an enchantable weapon, tool, or armor piece in your main hand!", NamedTextColor.RED));
             return;
         }
-        int xpCost = addMode ? 5 : 3;
-        int emCost = addMode ? 4 : 2;
+        int xpCost = addMode ? 5 : 3, emCost = addMode ? 4 : 2;
         if (p.getLevel() < xpCost || countMat(p, Material.EMERALD) < emCost) {
             p.sendMessage(Component.text("Need " + xpCost + " XP Levels and " + emCost + " Emeralds!", NamedTextColor.RED));
             return;
@@ -180,7 +160,6 @@ public class KingdomNpcUI {
             }
             valid.add(e);
         }
-
         if (valid.isEmpty()) {
             p.sendMessage(Component.text("No compatible enchantments available for " + hand.getType().name() + "!", NamedTextColor.RED));
             return;
@@ -188,12 +167,7 @@ public class KingdomNpcUI {
 
         p.setLevel(p.getLevel() - xpCost);
         takeMat(p, Material.EMERALD, emCost);
-
-        if (!addMode) {
-            for (Enchantment old : new ArrayList<>(hand.getEnchantments().keySet())) {
-                hand.removeEnchantment(old);
-            }
-        }
+        if (!addMode) for (Enchantment old : new ArrayList<>(hand.getEnchantments().keySet())) hand.removeEnchantment(old);
 
         Collections.shuffle(valid, rng);
         int rolls = (!addMode && f.tier().ordinal() >= WealthTier.RICH.ordinal() && rng.nextBoolean()) ? 2 : 1;
@@ -201,12 +175,9 @@ public class KingdomNpcUI {
         for (Enchantment pick : valid) {
             if (applied.size() >= rolls) break;
             boolean conflicts = false;
-            for (Enchantment cur : hand.getEnchantments().keySet()) {
-                if (cur.conflictsWith(pick)) { conflicts = true; break; }
-            }
+            for (Enchantment cur : hand.getEnchantments().keySet()) if (cur.conflictsWith(pick)) { conflicts = true; break; }
             if (conflicts) continue;
-            int minLvl = pick.getStartLevel();
-            int maxLvl = pick.getMaxLevel();
+            int minLvl = pick.getStartLevel(), maxLvl = pick.getMaxLevel();
             int lvl = minLvl + rng.nextInt(Math.max(1, maxLvl - minLvl + 1));
             if (f.tier() == WealthTier.EMPIRE && lvl < maxLvl) lvl++;
             hand.addUnsafeEnchantment(pick, lvl);
@@ -218,27 +189,22 @@ public class KingdomNpcUI {
         p.sendMessage(Component.text("The Witch cackles! Rolled: " + String.join(", ", applied), NamedTextColor.LIGHT_PURPLE));
     }
 
-    // =========================================================================
-    // 2. MARKET TRADER (Sell Collected Ores/Wood + Buy PvP Supplies & Gear)
-    // =========================================================================
-
     public void openTraderMenu(Player p, Faction f) {
         WealthTier tier = f.tier();
         List<DialogBody> body = List.of(DialogBody.plainMessage(
                 Component.text(f.name + " Market Bazaar (" + tier.display + " Tier)\n", tier.color, TextDecoration.BOLD)
                         .append(Component.text("Your Emeralds: ", NamedTextColor.GRAY))
-                        .append(Component.text(countMat(p, Material.EMERALD) + "", NamedTextColor.GREEN))
-        ));
+                        .append(Component.text(countMat(p, Material.EMERALD) + "", NamedTextColor.GREEN))));
 
         List<ActionButton> actions = new ArrayList<>();
-        // Sell gathered items for Emeralds
         addSell(actions, p, f, Material.OAK_LOG, 16, 2, "Sell 16 Oak Logs -> +2 Em");
         addSell(actions, p, f, Material.COAL, 16, 2, "Sell 16 Coal -> +2 Em");
         addSell(actions, p, f, Material.RAW_IRON, 12, 4, "Sell 12 Raw Iron -> +4 Em");
         addSell(actions, p, f, Material.IRON_INGOT, 8, 4, "Sell 8 Iron Ingots -> +4 Em");
+        addSell(actions, p, f, Material.GOLD_INGOT, 4, 6, "Sell 4 Gold Ingots -> +6 Em");
         addSell(actions, p, f, Material.DIAMOND, 2, 8, "Sell 2 Diamonds -> +8 Em");
 
-        // Buy food & PvP supplies
+        addBuy(actions, p, f, new ItemStack(Material.BREAD, 16), 1, "Buy 16 Bread (1 Em)");
         addBuy(actions, p, f, new ItemStack(Material.COOKED_BEEF, 16), 2, "Buy 16 Steak (2 Em)");
         addBuy(actions, p, f, new ItemStack(Material.GOLDEN_CARROT, 16), 4, "Buy 16 Golden Carrots (4 Em)");
         addBuy(actions, p, f, new ItemStack(Material.ARROW, 32), 2, "Buy 32 Arrows (2 Em)");
@@ -262,19 +228,14 @@ public class KingdomNpcUI {
         ActionButton close = ActionButton.create(Component.text("Close", NamedTextColor.WHITE), null, 140, null);
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(f.name + " — Market Trader", NamedTextColor.GOLD, TextDecoration.BOLD))
-                        .canCloseWithEscape(true).pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(body).build())
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE).body(body).build())
                 .type(DialogType.multiAction(actions, close, 2)));
         p.showDialog(dialog);
     }
 
     private void addSell(List<ActionButton> actions, Player p, Faction f, Material mat, int amt, int emeralds, String label) {
         actions.add(ActionButton.create(Component.text(label, NamedTextColor.YELLOW), null, 180, run(p, player -> {
-            if (!takeMat(player, mat, amt)) {
-                player.sendMessage(Component.text("You need " + amt + "x " + mat.name() + "!", NamedTextColor.RED));
-                return;
-            }
+            if (!takeMat(player, mat, amt)) { player.sendMessage(Component.text("You need " + amt + "x " + mat.name() + "!", NamedTextColor.RED)); return; }
             giveItem(player, new ItemStack(Material.EMERALD, emeralds));
             player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_TRADE, 1.0f, 1.1f);
             openTraderMenu(player, f);
@@ -283,90 +244,64 @@ public class KingdomNpcUI {
 
     private void addBuy(List<ActionButton> actions, Player p, Faction f, ItemStack item, int cost, String label) {
         actions.add(ActionButton.create(Component.text(label, NamedTextColor.GREEN), null, 180, run(p, player -> {
-            if (!takeMat(player, Material.EMERALD, cost)) {
-                player.sendMessage(Component.text("Need " + cost + " Emeralds!", NamedTextColor.RED));
-                return;
-            }
+            if (!takeMat(player, Material.EMERALD, cost)) { player.sendMessage(Component.text("Need " + cost + " Emeralds!", NamedTextColor.RED)); return; }
             giveItem(player, item.clone());
             player.playSound(player.getLocation(), Sound.ENTITY_VILLAGER_YES, 1.0f, 1.0f);
             openTraderMenu(player, f);
         })));
     }
 
-    // =========================================================================
-    // 3. REAL ESTATE HOUSE BROKER (Buy Plots #1-#4 -> Builds Furnished House)
-    // =========================================================================
-
     public void openRealtorMenu(Player p, Faction f) {
         String[] names = {"Plot #1 — Cozy Oak Cottage", "Plot #2 — Stone Townhouse", "Plot #3 — Brick Manor", "Plot #4 — Quartz Estate"};
-        int[] emeraldCosts = {10, 18, 28, 40};
-        int[] treasuryCosts = {400, 900, 1800, 3200};
+        int[] emeraldCosts = {10, 18, 28, 40}, treasuryCosts = {400, 900, 1800, 3200};
         boolean isMember = fm.getPlayerFaction(p.getUniqueId()) == f;
 
         List<DialogBody> body = List.of(DialogBody.plainMessage(
                 Component.text("Buy a residential plot inside " + f.name + "!\n", NamedTextColor.GREEN, TextDecoration.BOLD)
                         .append(Component.text("Includes a built house, bed, chest, furnace, crafting table & sign.\n", NamedTextColor.GRAY))
                         .append(Component.text("Your Emeralds: " + countMat(p, Material.EMERALD), NamedTextColor.AQUA))
-                        .append(Component.text(isMember ? "  |  Faction Treasury: $" + (int) f.treasury : "", NamedTextColor.GOLD))
-        ));
+                        .append(Component.text(isMember ? "  |  Faction Treasury: $" + (int) f.treasury : "", NamedTextColor.GOLD))));
 
         List<ActionButton> actions = new ArrayList<>();
         for (int i = 0; i < 4; i++) {
             final int idx = i;
             UUID owner = f.houseOwners.get(i);
             if (owner == null) {
-                actions.add(ActionButton.create(
-                        Component.text("Buy " + names[i] + " (" + emeraldCosts[i] + " Em)", NamedTextColor.GREEN, TextDecoration.BOLD),
-                        Component.text("Pay with Emeralds from your inventory."),
-                        200,
-                        run(p, player -> {
+                actions.add(ActionButton.create(Component.text("Buy " + names[i] + " (" + emeraldCosts[i] + " Em)", NamedTextColor.GREEN, TextDecoration.BOLD),
+                        Component.text("Pay with Emeralds from your inventory."), 200, run(p, player -> {
                             if (!takeMat(player, Material.EMERALD, emeraldCosts[idx])) {
                                 player.sendMessage(Component.text("Need " + emeraldCosts[idx] + " Emeralds!", NamedTextColor.RED));
                                 return;
                             }
                             finalizeHousePurchase(player, f, idx);
-                        })
-                ));
+                        })));
                 if (isMember) {
-                    actions.add(ActionButton.create(
-                            Component.text("Buy " + names[i] + " ($" + treasuryCosts[i] + " Treasury)", NamedTextColor.GOLD),
-                            Component.text("Use " + f.name + "'s faction treasury."),
-                            200,
-                            run(p, player -> {
+                    actions.add(ActionButton.create(Component.text("Buy " + names[i] + " ($" + treasuryCosts[i] + " Treasury)", NamedTextColor.GOLD),
+                            Component.text("Use " + f.name + "'s faction treasury."), 200, run(p, player -> {
                                 if (f.treasury < treasuryCosts[idx]) {
                                     player.sendMessage(Component.text("Faction treasury needs $" + treasuryCosts[idx] + "!", NamedTextColor.RED));
                                     return;
                                 }
                                 f.treasury -= treasuryCosts[idx];
                                 finalizeHousePurchase(player, f, idx);
-                            })
-                    ));
+                            })));
                 }
             } else if (owner.equals(p.getUniqueId())) {
-                actions.add(ActionButton.create(
-                        Component.text("★ Teleport to Your " + names[i], NamedTextColor.AQUA, TextDecoration.BOLD),
-                        null,
-                        200,
-                        run(p, player -> {
+                actions.add(ActionButton.create(Component.text("★ Teleport to Your " + names[i], NamedTextColor.AQUA, TextDecoration.BOLD),
+                        null, 200, run(p, player -> {
                             Location dest = BaseBuilder.getPlotCenter(f, idx);
                             if (dest != null) player.teleport(dest.clone().add(0, 0.5, 4));
-                        })
-                ));
+                        })));
             } else {
-                String ownerName = f.houseOwnerNames.getOrDefault(i, "Another Player");
-                actions.add(ActionButton.create(
-                        Component.text(names[i] + " [Owned by " + ownerName + "]", NamedTextColor.GRAY),
-                        null, 200, null
-                ));
+                actions.add(ActionButton.create(Component.text(names[i] + " [Owned by " + f.houseOwnerNames.getOrDefault(i, "Player") + "]", NamedTextColor.GRAY),
+                        null, 200, null));
             }
         }
 
         ActionButton close = ActionButton.create(Component.text("Close", NamedTextColor.WHITE), null, 140, null);
         Dialog dialog = Dialog.create(b -> b.empty()
                 .base(DialogBase.builder(Component.text(f.name + " — House Broker", NamedTextColor.GREEN, TextDecoration.BOLD))
-                        .canCloseWithEscape(true).pause(false)
-                        .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                        .body(body).build())
+                        .canCloseWithEscape(true).pause(false).afterAction(DialogBase.DialogAfterAction.CLOSE).body(body).build())
                 .type(DialogType.multiAction(actions, close, 2)));
         p.showDialog(dialog);
     }
@@ -380,16 +315,9 @@ public class KingdomNpcUI {
         if (center != null) p.teleport(center.clone().add(0, 0.5, 4));
     }
 
-    // =========================================================================
-    // 4. FACTION-SCALED PvP & FOOD STARTER KITS (/lf kit)
-    // =========================================================================
-
     public void giveStarterKit(Player p) {
         long rem = fm.getKitCooldownRemainingSec(p.getUniqueId());
-        if (rem > 0) {
-            p.sendMessage(Component.text("Kit on cooldown! Wait " + rem + "s.", NamedTextColor.RED));
-            return;
-        }
+        if (rem > 0) { p.sendMessage(Component.text("Kit on cooldown! Wait " + rem + "s.", NamedTextColor.RED)); return; }
         Faction f = fm.getPlayerFaction(p.getUniqueId());
         WealthTier tier = f == null ? WealthTier.POOR : f.tier();
 
@@ -491,12 +419,7 @@ public class KingdomNpcUI {
                 + " PvP & Food Starter Kit!", tier.color, TextDecoration.BOLD));
     }
 
-    // --------------------------------------------------------- Helpers
-
-    private ItemStack ench(ItemStack item, Enchantment e, int lvl) {
-        item.addUnsafeEnchantment(e, lvl);
-        return item;
-    }
+    private ItemStack ench(ItemStack item, Enchantment e, int lvl) { item.addUnsafeEnchantment(e, lvl); return item; }
 
     private int countMat(Player p, Material m) {
         int c = 0;
