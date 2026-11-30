@@ -6,6 +6,7 @@ import com.livingfactions.FactionManager.FactionRole;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -15,9 +16,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -27,33 +26,21 @@ import java.util.*;
 public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor, TabCompleter, Listener {
 
     private static final String GUI_TITLE = "Living Factions";
-    private static final long BASE_COOLDOWN_MS = 300_000L;
-
-    /** Marks our chest GUI and remembers which faction sits in which slot at the moment it was opened. */
-    private static final class GuiHolder implements InventoryHolder {
-        private Inventory inventory;
-        private final List<String> factions = new ArrayList<>();
-
-        @Override
-        public Inventory getInventory() {
-            return inventory;
-        }
-    }
-
     private FactionManager fm;
     private BotManager bm;
     private WarAndAudioManager wam;
     private KingdomNpcUI npcUI;
     private KingdomMechanicsManager kmm;
     private FactionDialogUI dialogUI;
-    private final Map<String, Long> baseCooldown = new HashMap<>();
 
     @Override
     public void onEnable() {
         BaseBuilder.init(this);
         fm = new FactionManager(this);
-        fm.start();
         bm = new BotManager(this, fm);
+        fm.setOnBaseChanged(bm::refreshFaction);
+        fm.start();
+
         npcUI = new KingdomNpcUI(fm);
         kmm = new KingdomMechanicsManager(this, fm);
         bm.setNpcUI(npcUI);
@@ -61,6 +48,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
         kmm.setBotManager(bm);
         kmm.start();
         bm.start();
+
         wam = new WarAndAudioManager(this, fm, bm);
         wam.setMechanicsManager(kmm);
         wam.start();
@@ -80,16 +68,6 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
         if (wam != null) wam.stop();
         if (bm != null) bm.stop();
         if (fm != null) fm.stop();
-    }
-
-    private long baseCooldownLeft(Faction f, Player p) {
-        if (p.isOp()) return 0L;
-        long left = baseCooldown.getOrDefault(f.name.toLowerCase(Locale.ROOT), 0L) - System.currentTimeMillis();
-        return left > 0 ? left / 1000L + 1 : 0L;
-    }
-
-    private void markBaseBuilt(Faction f, Player p) {
-        if (!p.isOp()) baseCooldown.put(f.name.toLowerCase(Locale.ROOT), System.currentTimeMillis() + BASE_COOLDOWN_MS);
     }
 
     @Override
@@ -211,6 +189,9 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                 if (a.size() >= 2 && a.get(1).equalsIgnoreCase("turnin")) {
                     String err = kmm.turnInSupplies(p);
                     if (err != null) p.sendMessage("§c" + err);
+                } else if (a.size() >= 2 && a.get(1).equalsIgnoreCase("reroll")) {
+                    String err = kmm.rerollQuest(p);
+                    if (err != null) p.sendMessage("§c" + err);
                 } else if (FactionDialogUI.isBedrock(p)) {
                     var qp = fm.getOrAssignQuest(p.getUniqueId());
                     p.sendMessage("§6§lQuest Lv." + qp.level + ": §b" + qp.type.title + " §7(" + qp.progress + "/" + qp.target + ")");
@@ -270,19 +251,9 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                     p.sendMessage("§cOnly the Faction Leader can set the faction home.");
                     return true;
                 }
-                Faction at = fm.getFactionAt(p.getLocation());
-                if (at != null && at != f) {
-                    p.sendMessage("§cYou can't build your home inside " + at.name + "'s territory!");
-                    return true;
-                }
-                long wait = baseCooldownLeft(f, p);
-                if (wait > 0) {
-                    p.sendMessage("§cYour builders are still resting. Try again in " + wait + "s.");
-                    return true;
-                }
-                f.setHome(p.getLocation());
+                f.setHome(FactionManager.snapToGround(p.getLocation()));
                 BaseBuilder.buildOrUpgradeBase(f);
-                markBaseBuilt(f, p);
+                bm.refreshFaction(f);
                 fm.save();
                 p.sendMessage("§aFaction home updated & base built!");
             }
@@ -293,13 +264,8 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                     p.sendMessage("§cOnly Generals, Leaders, or Admins can rebuild a kingdom!");
                     return true;
                 }
-                long wait = baseCooldownLeft(f, p);
-                if (wait > 0) {
-                    p.sendMessage("§cYour builders are still resting. Try again in " + wait + "s.");
-                    return true;
-                }
                 BaseBuilder.buildOrUpgradeBase(f);
-                markBaseBuilt(f, p);
+                bm.refreshFaction(f);
                 p.sendMessage("§aBuilt/upgraded " + f.tier().display + " kingdom for §e" + f.name + "§a!");
             }
             case "tp" -> {
@@ -307,10 +273,11 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                 if (a.size() < 2) { p.sendMessage("§cUsage: /lf tp <faction>"); return true; }
                 Faction f = fm.get(a.get(1));
                 if (f == null || f.home() == null) { p.sendMessage("§cFaction not found."); return true; }
-                Location outside = f.home().clone().add(0, 1, 22);
-                outside.setY(outside.getWorld().getHighestBlockYAt(outside) + 1);
-                p.teleport(outside);
-                p.sendMessage("§aTeleported to §e" + f.name + "§a's courtyard!");
+                int dz = BaseBuilder.keepHalf(f.tier()) + 3;
+                Location courtyard = f.home().clone().add(0, 1, dz);
+                courtyard.setY(f.home().getBlockY() + 1);
+                p.teleport(courtyard);
+                p.sendMessage("§aTeleported to §e" + f.name + "§a's Keep courtyard!");
             }
             case "music" -> {
                 boolean enabled = wam.toggleMusic(p);
@@ -329,7 +296,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
             }
             default -> {
                 p.sendMessage("§6§lLivingFactions Commands:");
-                p.sendMessage("§e/lf §7- Dynasty Journal | §e/lf kit §7- PvP & Food Kit | §e/lf quest [turnin]");
+                p.sendMessage("§e/lf §7- Dynasty Journal | §e/lf kit §7- PvP & Food Kit | §e/lf quest [turnin|reroll]");
                 p.sendMessage("§e/lf create <name> §7| §e/lf join <fac> §7| §e/lf leave §7| §e/lf coup");
                 p.sendMessage("§e/lf war/peace/ally/unally <fac> §7| §e/lf conquest <fac> §7| §e/lf trade");
                 p.sendMessage("§e/lf mission <attack|stealth> <fac> §7| §e/lf orders <mode> §7| §e/lf promote/demote <player>");
@@ -349,41 +316,25 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
         return null;
     }
 
-    private List<String> filter(List<String> options, String prefix) {
-        String p = prefix.toLowerCase(Locale.ROOT);
-        List<String> out = new ArrayList<>();
-        for (String s : options) if (s.toLowerCase(Locale.ROOT).startsWith(p)) out.add(s);
-        return out;
-    }
-
-    private List<String> factionNames() {
-        List<String> names = new ArrayList<>();
-        for (Faction f : fm.all()) names.add(f.name);
-        return names;
-    }
-
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 0) return Collections.emptyList();
-        String prefix = args[args.length - 1];
-
-        if (args.length == 1) {
-            List<String> subs = new ArrayList<>(List.of("create", "join", "leave", "war", "peace", "coup", "conquest",
-                    "ally", "unally", "mission", "orders", "quest", "trade", "promote", "demote", "claim", "sethome",
-                    "buildbase", "info", "music", "kit", "gui", "dialog"));
-            if (sender.isOp()) subs.add("tp");
-            return filter(subs, prefix);
+        List<String> a = Arrays.asList(args);
+        if (a.size() == 1) {
+            return List.of("create", "join", "leave", "war", "peace", "coup", "conquest", "ally", "unally",
+                    "mission", "orders", "quest", "trade", "promote", "demote", "claim", "sethome",
+                    "buildbase", "tp", "info", "music", "kit", "gui", "dialog");
         }
-
-        String sub = args[0].toLowerCase(Locale.ROOT);
-        if (args.length == 2) {
+        String sub = a.get(0).toLowerCase(Locale.ROOT);
+        if (a.size() == 2) {
             if (List.of("join", "war", "peace", "ally", "unally", "conquest", "info", "buildbase", "tp").contains(sub)) {
-                return filter(factionNames(), prefix);
+                List<String> names = new ArrayList<>();
+                for (Faction f : fm.all()) names.add(f.name);
+                return names;
             }
-            if (sub.equals("mission")) return filter(List.of("attack", "stealth"), prefix);
-            if (sub.equals("orders")) return filter(List.of("patrol", "follow", "guard_keep", "hunt", "hold"), prefix);
-            if (sub.equals("quest")) return filter(List.of("turnin"), prefix);
-            if (sub.equals("trade")) return filter(List.of("accept"), prefix);
+            if (sub.equals("mission")) return List.of("attack", "stealth");
+            if (sub.equals("orders")) return List.of("patrol", "follow", "guard_keep", "hunt", "hold");
+            if (sub.equals("quest")) return List.of("turnin", "reroll");
+            if (sub.equals("trade")) return List.of("accept");
             if ((sub.equals("promote") || sub.equals("demote")) && sender instanceof Player p) {
                 Faction mine = fm.getPlayerFaction(p.getUniqueId());
                 if (mine != null) {
@@ -392,18 +343,20 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
                         OfflinePlayer op = Bukkit.getOfflinePlayer(uid);
                         if (op.getName() != null) members.add(op.getName());
                     }
-                    return filter(members, prefix);
+                    return members;
                 }
             }
         }
-        if (args.length == 3 && sub.equals("mission")) return filter(factionNames(), prefix);
+        if (a.size() == 3 && sub.equals("mission")) {
+            List<String> names = new ArrayList<>();
+            for (Faction f : fm.all()) names.add(f.name);
+            return names;
+        }
         return Collections.emptyList();
     }
 
     public void openChestGui(Player p) {
-        GuiHolder holder = new GuiHolder();
-        Inventory inv = Bukkit.createInventory(holder, 36, Component.text(GUI_TITLE, NamedTextColor.DARK_RED, TextDecoration.BOLD));
-        holder.inventory = inv;
+        Inventory inv = Bukkit.createInventory(null, 36, Component.text(GUI_TITLE, NamedTextColor.DARK_RED, TextDecoration.BOLD));
         Faction playerFac = fm.getPlayerFaction(p.getUniqueId());
 
         int slot = 0;
@@ -433,9 +386,7 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
             else lore.add(Component.text("Tap to DECLARE WAR (Officer+)", NamedTextColor.RED));
             meta.lore(lore);
             item.setItemMeta(meta);
-            inv.setItem(slot, item);
-            holder.factions.add(f.name); // remember who is in this slot, so a later change can't shift the clicks
-            slot++;
+            inv.setItem(slot++, item);
         }
 
         inv.setItem(28, button(Material.IRON_CHESTPLATE, "Claim PvP & Food Kit (/lf kit)", NamedTextColor.AQUA));
@@ -455,13 +406,9 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
     }
 
     @EventHandler
-    public void onInventoryDrag(InventoryDragEvent e) {
-        if (e.getView().getTopInventory().getHolder() instanceof GuiHolder) e.setCancelled(true);
-    }
-
-    @EventHandler
     public void onInventoryClick(InventoryClickEvent e) {
-        if (!(e.getView().getTopInventory().getHolder() instanceof GuiHolder holder)) return;
+        String title = PlainTextComponentSerializer.plainText().serialize(e.getView().title());
+        if (!title.equals(GUI_TITLE)) return;
         e.setCancelled(true);
 
         if (!(e.getWhoClicked() instanceof Player p) || e.getCurrentItem() == null) return;
@@ -474,12 +421,12 @@ public class LivingFactionsPlugin extends JavaPlugin implements CommandExecutor,
         if (slot == 31) { p.closeInventory(); p.performCommand("lf music"); return; }
         if (slot == 32) { p.closeInventory(); p.performCommand("lf leave"); return; }
 
-        if (slot >= holder.factions.size()) return;
-        Faction clicked = fm.get(holder.factions.get(slot));
-        p.closeInventory();
-        if (clicked == null) { p.sendMessage("§cThat faction no longer exists."); return; }
-
+        List<Faction> list = new ArrayList<>(fm.all());
+        if (slot >= list.size()) return;
+        Faction clicked = list.get(slot);
         Faction playerFac = fm.getPlayerFaction(p.getUniqueId());
+        p.closeInventory();
+
         if (playerFac == null) p.performCommand("lf join " + clicked.name);
         else if (playerFac == clicked) p.performCommand("lf info");
         else if (fm.isAllied(playerFac, clicked)) p.performCommand("lf info " + clicked.name);
