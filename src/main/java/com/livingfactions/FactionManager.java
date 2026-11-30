@@ -2,7 +2,6 @@ package com.livingfactions;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.HeightMap;
@@ -21,6 +20,7 @@ import org.bukkit.util.BiomeSearchResult;
 import java.io.File;
 import java.io.IOException;
 import java.util.*;
+import java.util.function.Consumer;
 
 public class FactionManager {
 
@@ -69,9 +69,7 @@ public class FactionManager {
             this.power = power;
         }
 
-        public boolean atLeast(FactionRole min) {
-            return this.power >= min.power;
-        }
+        public boolean atLeast(FactionRole min) { return this.power >= min.power; }
 
         public FactionRole nextPromotion() {
             return switch (this) {
@@ -94,9 +92,9 @@ public class FactionManager {
 
     public enum QuestType {
         SLAY_ENEMIES("Combat Trial", "Defeat enemy faction fighters or rival players"),
-        DELIVER_SUPPLIES("Quartermaster Run", "Deliver Iron Ingots or Logs (/lf quest turnin)"),
+        DELIVER_SUPPLIES("Quartermaster Run", "Deliver Iron Ingots, Coal, or Logs (/lf quest turnin)"),
         STEALTH_PLUNDER("Shadow Infiltrator", "Loot enemy Keep chests/barrels or plunder treasury"),
-        CONQUEST_VICTORY("Warlord's Banner", "Slay enemy Bosses, win raids, or capture chunks");
+        CONQUEST_VICTORY("Warlord's Banner", "Slay enemy Bosses, win raids, or conquer kingdoms");
 
         public final String title;
         public final String description;
@@ -120,9 +118,7 @@ public class FactionManager {
             this.target = target;
         }
 
-        public boolean isComplete() {
-            return progress >= target;
-        }
+        public boolean isComplete() { return progress >= target; }
 
         public static int targetForLevel(int level, QuestType type) {
             int base = switch (level) {
@@ -211,11 +207,16 @@ public class FactionManager {
     private final Map<UUID, QuestProgress> playerQuests = new HashMap<>();
     private final File file;
     private BukkitTask economyTask;
+    private Consumer<Faction> onBaseChanged;
     private final Random rng = new Random();
 
     public FactionManager(JavaPlugin plugin) {
         this.plugin = plugin;
         this.file = new File(plugin.getDataFolder(), "factions.yml");
+    }
+
+    public void setOnBaseChanged(Consumer<Faction> onBaseChanged) {
+        this.onBaseChanged = onBaseChanged;
     }
 
     public void start() {
@@ -224,7 +225,11 @@ public class FactionManager {
             seedStarterFactions();
             save();
         } else {
-            for (Faction f : factions.values()) BaseBuilder.buildOrUpgradeBase(f);
+            for (Faction f : factions.values()) {
+                if (f.home() == null) continue;
+                if (!BaseBuilder.isBaseBuilt(f)) BaseBuilder.buildOrUpgradeBase(f);
+                else BaseBuilder.refillKeepChests(f);
+            }
         }
         economyTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickEconomy, 1200L, 1200L);
     }
@@ -246,6 +251,7 @@ public class FactionManager {
             f.treasury += income + (f.bonusCitizens * 6.0);
             if (f.tier() != before) {
                 BaseBuilder.buildOrUpgradeBase(f);
+                if (onBaseChanged != null) onBaseChanged.accept(f);
                 Bukkit.broadcast(Component.text(f.name + " rose to " + f.tier().display + " tier!", f.tier().color));
             }
             if (f.home() != null) BaseBuilder.refillKeepChests(f);
@@ -280,8 +286,6 @@ public class FactionManager {
                     + home.getBlockX() + ", " + home.getBlockY() + ", " + home.getBlockZ());
         }
     }
-
-    // --------------------------------------------------------- Clean Flat Plains Finder
 
     private Location findCleanPlainLocation(World w, Location spawn, int index, List<Location> existing) {
         double angle = (Math.PI * 2 / 8.0) * index;
@@ -332,8 +336,7 @@ public class FactionManager {
     private boolean tooCloseToExisting(int cx, int cz, List<Location> existing, double minDist) {
         double d2 = minDist * minDist;
         for (Location loc : existing) {
-            double dx = loc.getX() - cx;
-            double dz = loc.getZ() - cz;
+            double dx = loc.getX() - cx, dz = loc.getZ() - cz;
             if ((dx * dx + dz * dz) < d2) return true;
         }
         return false;
@@ -341,13 +344,10 @@ public class FactionManager {
 
     private int[] evaluateFlatDrySpot(World w, int cx, int cz, Biome[] allowedBiomes, int maxSlope) {
         int[][] samples = {{0, 0}, {-32, -32}, {32, -32}, {-32, 32}, {32, 32}, {-48, 0}, {48, 0}, {0, -48}, {0, 48}};
-        int minY = Integer.MAX_VALUE;
-        int maxY = Integer.MIN_VALUE;
-        int sumY = 0;
+        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE, sumY = 0;
 
         for (int[] s : samples) {
-            int sx = cx + s[0];
-            int sz = cz + s[1];
+            int sx = cx + s[0], sz = cz + s[1];
             Block top = w.getHighestBlockAt(sx, sz, HeightMap.MOTION_BLOCKING_NO_LEAVES);
             Material m = top.getType();
             if (top.isLiquid() || m == Material.WATER || m == Material.LAVA
@@ -356,7 +356,6 @@ public class FactionManager {
             }
             Biome b = w.getBiome(sx, top.getY(), sz);
             if (!isAllowedBiome(b, allowedBiomes)) return null;
-
             int y = top.getY();
             if (y < minY) minY = y;
             if (y > maxY) maxY = y;
@@ -371,8 +370,6 @@ public class FactionManager {
         for (Biome b : allowed) if (actual == b) return true;
         return false;
     }
-
-    // --------------------------------------------------------- Core Queries
 
     public void claimArea(Faction f, Location center, int radiusChunks) {
         Chunk c = center.getChunk();
@@ -399,8 +396,6 @@ public class FactionManager {
         return null;
     }
 
-    // --------------------------------------------------------- Membership & Roles
-
     public String create(Player p, String name) {
         if (getPlayerFaction(p.getUniqueId()) != null) return "Leave your current faction first.";
         if (!name.matches("[A-Za-z0-9_]{3,16}")) return "Name must be 3-16 letters/numbers/underscores.";
@@ -409,12 +404,22 @@ public class FactionManager {
         Faction f = new Faction(name, false, 500, p.getName(), p.getName());
         f.leaderId = p.getUniqueId();
         f.setRole(p.getUniqueId(), FactionRole.LEADER);
-        f.setHome(p.getLocation());
-        claimArea(f, p.getLocation(), 1);
+        f.setHome(snapToGround(p.getLocation()));
+        claimArea(f, f.home(), 1);
         factions.put(name.toLowerCase(Locale.ROOT), f);
         BaseBuilder.buildOrUpgradeBase(f);
         save();
         return null;
+    }
+
+    public static Location snapToGround(Location loc) {
+        Location copy = loc.clone();
+        while (copy.getBlockY() > copy.getWorld().getMinHeight() + 2
+                && copy.clone().add(0, -1, 0).getBlock().isPassable()
+                && !copy.clone().add(0, -1, 0).getBlock().isLiquid()) {
+            copy.add(0, -1, 0);
+        }
+        return copy;
     }
 
     public String join(Player p, String name) {
@@ -473,8 +478,7 @@ public class FactionManager {
         if (!f.members.contains(targetId)) return "Player is not in " + f.name + ".";
         FactionRole cur = f.getRole(targetId);
         if (cur == FactionRole.LEADER || cur == FactionRole.GENERAL) return "Already at " + cur.display + " (max promotable rank).";
-        FactionRole next = cur.nextPromotion();
-        f.setRole(targetId, next);
+        f.setRole(targetId, cur.nextPromotion());
         save();
         return null;
     }
@@ -489,8 +493,6 @@ public class FactionManager {
         return null;
     }
 
-    // --------------------------------------------------------- Alliances & Diplomacy
-
     public boolean isAllied(Faction a, Faction b) {
         return a != null && b != null && (a == b || a.allies.contains(b.name));
     }
@@ -504,14 +506,11 @@ public class FactionManager {
             formAlliance(from, target);
             return "ACCEPTED";
         }
-
         if (target.bot && !target.isPlayerLed()) {
-            // AI factions accept if not overly hostile & have fewer than 2 allies
             if (target.allies.size() >= 2) return target.name + " already has 2 alliances.";
             formAlliance(from, target);
             return "ACCEPTED";
         }
-
         target.pendingAllies.add(from.name);
         save();
         return null;
@@ -538,6 +537,9 @@ public class FactionManager {
         if (owner == f) return "Already claimed by your faction.";
         if (owner != null && isAllied(f, owner)) return "Cannot claim your ally's land!";
         if (owner != null && !isAtWar(f, owner)) return "Claimed by " + owner.name + " (declare war first!).";
+        if (owner != null && owner.home() != null && owner.home().getChunk().equals(loc.getChunk())) {
+            return "Cannot /lf claim " + owner.name + "'s central Keep chunk! Defeat them in Conquest instead.";
+        }
         if (owner != null) owner.claims.remove(chunkKey(loc.getWorld().getName(), loc.getChunk().getX(), loc.getChunk().getZ()));
         f.claims.add(chunkKey(loc.getWorld().getName(), loc.getChunk().getX(), loc.getChunk().getZ()));
         save();
@@ -572,29 +574,25 @@ public class FactionManager {
         return amount;
     }
 
-    // --------------------------------------------------------- Conquest Annexation
-
     public record ConquestResult(double lootedTreasury, int annexedChunks, int gainedCitizens) {}
 
     public ConquestResult conquerFaction(Faction winner, Faction loser) {
         if (winner == null || loser == null || winner == loser) return new ConquestResult(0, 0, 0);
 
+        WealthTier before = winner.tier();
         double loot = lootTreasury(winner, loser, 0.35);
         int gainedCitizens = 3;
         winner.bonusCitizens = Math.min(20, winner.bonusCitizens + gainedCitizens);
         loser.bonusCitizens = Math.max(0, loser.bonusCitizens - 2);
         winner.conquestWins++;
 
-        // Annex up to 50% of loser's outer claimed chunks (keep loser's central Keep chunk safe so they can recover)
         String keepChunkKey = null;
         if (loser.home() != null) {
             Chunk c = loser.home().getChunk();
             keepChunkKey = chunkKey(loser.home().getWorld().getName(), c.getX(), c.getZ());
         }
         List<String> candidates = new ArrayList<>();
-        for (String ck : loser.claims) {
-            if (!ck.equals(keepChunkKey)) candidates.add(ck);
-        }
+        for (String ck : loser.claims) if (!ck.equals(keepChunkKey)) candidates.add(ck);
         Collections.shuffle(candidates, rng);
         int toTake = Math.max(1, candidates.size() / 2);
         int taken = 0;
@@ -607,18 +605,19 @@ public class FactionManager {
         }
 
         makePeace(winner, loser);
-        BaseBuilder.buildOrUpgradeBase(winner);
+        if (winner.tier() != before) {
+            BaseBuilder.buildOrUpgradeBase(winner);
+            if (onBaseChanged != null) onBaseChanged.accept(winner);
+        }
         save();
         return new ConquestResult(loot, taken, gainedCitizens);
     }
 
-    // --------------------------------------------------------- Scaling Quests
-
     public QuestProgress getOrAssignQuest(UUID playerId) {
-        return playerQuests.computeIfAbsent(playerId, id -> createNextQuest(1));
+        return playerQuests.computeIfAbsent(playerId, id -> createNextQuest(1, null));
     }
 
-    public QuestProgress createNextQuest(int level) {
+    public QuestProgress createNextQuest(int level, QuestType avoid) {
         QuestType[] types = QuestType.values();
         QuestType picked = switch (level) {
             case 1 -> QuestType.SLAY_ENEMIES;
@@ -626,6 +625,9 @@ public class FactionManager {
             case 3 -> rng.nextBoolean() ? QuestType.STEALTH_PLUNDER : QuestType.SLAY_ENEMIES;
             default -> types[rng.nextInt(types.length)];
         };
+        if (avoid != null && picked == avoid) {
+            picked = types[(avoid.ordinal() + 1 + rng.nextInt(types.length - 1)) % types.length];
+        }
         return new QuestProgress(level, picked, 0, QuestProgress.targetForLevel(level, picked));
     }
 
@@ -633,8 +635,6 @@ public class FactionManager {
         playerQuests.put(playerId, qp);
         save();
     }
-
-    // --------------------------------------------------------- Houses & Kits
 
     public void setHouseOwner(Faction f, int plotIndex, Player owner) {
         f.houseOwners.put(plotIndex, owner.getUniqueId());
@@ -651,8 +651,6 @@ public class FactionManager {
     public void markKitClaimed(UUID playerId) {
         kitCooldowns.put(playerId, System.currentTimeMillis() + 10 * 60 * 1000L);
     }
-
-    // --------------------------------------------------------- Persistence (factions.yml)
 
     public void save() {
         if (!plugin.getDataFolder().exists()) plugin.getDataFolder().mkdirs();
@@ -672,22 +670,16 @@ public class FactionManager {
             List<String> mems = new ArrayList<>();
             for (UUID u : f.members) mems.add(u.toString());
             cfg.set(p + "members", mems);
-
-            for (Map.Entry<UUID, FactionRole> re : f.memberRoles.entrySet()) {
-                cfg.set(p + "roles." + re.getKey(), re.getValue().name());
-            }
-
+            for (Map.Entry<UUID, FactionRole> re : f.memberRoles.entrySet()) cfg.set(p + "roles." + re.getKey(), re.getValue().name());
             cfg.set(p + "wars", new ArrayList<>(f.wars));
             cfg.set(p + "allies", new ArrayList<>(f.allies));
             cfg.set(p + "pendingAllies", new ArrayList<>(f.pendingAllies));
             cfg.set(p + "claims", new ArrayList<>(f.claims));
-
             for (Map.Entry<Integer, UUID> h : f.houseOwners.entrySet()) {
                 cfg.set(p + "houses." + h.getKey() + ".uuid", h.getValue().toString());
                 cfg.set(p + "houses." + h.getKey() + ".name", f.houseOwnerNames.getOrDefault(h.getKey(), "Player"));
             }
         }
-
         for (Map.Entry<UUID, QuestProgress> qe : playerQuests.entrySet()) {
             String qp = "quests." + qe.getKey() + ".";
             cfg.set(qp + "level", qe.getValue().level);
@@ -695,7 +687,6 @@ public class FactionManager {
             cfg.set(qp + "progress", qe.getValue().progress);
             cfg.set(qp + "target", qe.getValue().target);
         }
-
         try { cfg.save(file); } catch (IOException e) { plugin.getLogger().warning("Failed to save factions.yml: " + e.getMessage()); }
     }
 
@@ -718,14 +709,13 @@ public class FactionManager {
                 for (String m : cfg.getStringList(p + "members")) {
                     UUID uid = UUID.fromString(m);
                     f.members.add(uid);
-                    f.memberRoles.put(uid, FactionRole.MEMBER); // legacy members default to MEMBER
+                    f.memberRoles.put(uid, FactionRole.MEMBER);
                 }
                 ConfigurationSection roles = cfg.getConfigurationSection(p + "roles");
                 if (roles != null) {
                     for (String uidStr : roles.getKeys(false)) {
-                        try {
-                            f.memberRoles.put(UUID.fromString(uidStr), FactionRole.valueOf(roles.getString(uidStr, "RECRUIT")));
-                        } catch (IllegalArgumentException ignored) {}
+                        try { f.memberRoles.put(UUID.fromString(uidStr), FactionRole.valueOf(roles.getString(uidStr, "RECRUIT"))); }
+                        catch (IllegalArgumentException ignored) {}
                     }
                 }
                 if (f.leaderId != null) f.setRole(f.leaderId, FactionRole.LEADER);
@@ -751,7 +741,6 @@ public class FactionManager {
                 factions.put(name.toLowerCase(Locale.ROOT), f);
             }
         }
-
         ConfigurationSection qSec = cfg.getConfigurationSection("quests");
         if (qSec != null) {
             for (String uidStr : qSec.getKeys(false)) {
