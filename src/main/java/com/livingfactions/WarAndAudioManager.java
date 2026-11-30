@@ -285,6 +285,7 @@ public class WarAndAudioManager implements Listener {
     @EventHandler
     public void onPlayerDeath(PlayerDeathEvent e) {
         Player dead = e.getEntity();
+        if (bm.isBot(dead) || bm.isBoss(dead) || dead.hasMetadata("NPC")) return;
         Player killer = dead.getKiller();
         if (killer == null) return;
         Faction deadFac = fm.getPlayerFaction(dead.getUniqueId());
