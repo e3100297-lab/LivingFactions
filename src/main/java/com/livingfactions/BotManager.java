@@ -13,6 +13,8 @@ import net.citizensnpcs.api.trait.trait.Equipment;
 import net.citizensnpcs.trait.LookClose;
 import net.citizensnpcs.trait.SkinTrait;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.EntityEffect;
 import org.bukkit.GameMode;
@@ -35,6 +37,8 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityTargetLivingEntityEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
@@ -47,8 +51,6 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.Vector;
-import net.kyori.adventure.text.format.NamedTextColor;
-import net.kyori.adventure.text.format.TextDecoration;
 
 import java.util.*;
 
@@ -249,6 +251,16 @@ public class BotManager implements Listener {
         return bs == null ? null : bs.faction;
     }
 
+    private Faction getAnyFaction(Entity ent) {
+        if (ent == null) return null;
+        BotEntry b = entityLookup.get(ent.getUniqueId());
+        if (b != null) return b.faction;
+        BossState bs = bossByEntity.get(ent.getUniqueId());
+        if (bs != null) return bs.faction;
+        if (ent instanceof Player p && !p.hasMetadata("NPC")) return fm.getPlayerFaction(p.getUniqueId());
+        return null;
+    }
+
     public void setSquadOrder(Faction f, SquadOrder order, Player commander) {
         if (f == null) return;
         String key = f.name.toLowerCase(Locale.ROOT);
@@ -407,7 +419,6 @@ public class BotManager implements Listener {
                             if (le.getLocation().distanceSquared(cmd.getLocation()) > 16.0) navigate(b, cmd.getLocation(), 1.25f);
                             continue;
                         }
-                        // Cover blown! Drop invisibility and defend the General's escape!
                         le.removePotionEffect(PotionEffectType.INVISIBILITY);
                         LivingEntity coverTarget = findBestCombatTarget(b, le, 20.0);
                         if (coverTarget != null) {
@@ -565,7 +576,8 @@ public class BotManager implements Listener {
         double dmg = 4.5 + bs.faction.tier().ordinal() * 1.8;
 
         for (Entity e : center.getWorld().getNearbyEntities(center, 5.5, 3.5, 5.5)) {
-            if (e instanceof Player p && p.getGameMode() != GameMode.CREATIVE && p.getGameMode() != GameMode.SPECTATOR) {
+            if (e instanceof Player p && !p.hasMetadata("NPC")
+                    && p.getGameMode() != GameMode.CREATIVE && p.getGameMode() != GameMode.SPECTATOR) {
                 p.damage(dmg, le);
                 Vector kb = p.getLocation().toVector().subtract(center.toVector()).setY(0);
                 if (kb.lengthSquared() < 0.01) kb = new Vector(1, 0, 0);
@@ -770,7 +782,7 @@ public class BotManager implements Listener {
         if (le == null) return;
 
         if (b.isShopNpc()) {
-            if (le.getLocation().distanceSquared(b.anchor) > 4.5) navigate(b, b.anchor, 1.0f);
+            if (le.getLocation().distanceSquared(b.anchor) > 2.25) navigate(b, b.anchor, 1.0f);
             else {
                 Player nearest = findNearestAnyPlayer(le.getLocation(), 8.0);
                 if (nearest != null) faceEntity(b, le, nearest);
@@ -1109,9 +1121,9 @@ public class BotManager implements Listener {
             case GATHERER -> "§7[" + f.name + "] §2Gatherer";
             case MINER -> "§7[" + f.name + "] §bOre Collector";
             case CIVILIAN -> "§7[" + f.name + "] §aCitizen";
-            case TRADER -> "§6§l[Trader] §e" + f.name + " Merchant";
-            case WITCH -> "§5§l[Arcane Witch] §dEnchantress";
-            case REALTOR -> "§a§l[Realtor] §fHouse Broker";
+            case TRADER -> "§6[Trader] §eMerchant";
+            case WITCH -> "§5[Witch] §dEnchantress";
+            case REALTOR -> "§a[Realtor] §fBroker";
         };
         String skin = switch (role) {
             case GUARD, SCOUT, RAIDER, STEALTH -> f.skin;
@@ -1462,7 +1474,7 @@ public class BotManager implements Listener {
         for (Entity e : from.getWorld().getNearbyEntities(from, range, 16, range)) {
             if (!(e instanceof LivingEntity candidate) || candidate.isDead() || candidate.equals(le)) continue;
 
-            if (e instanceof Player p) {
+            if (e instanceof Player p && !p.hasMetadata("NPC") && !isBot(p) && !isBoss(p)) {
                 if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
                 Faction pf = fm.getPlayerFaction(p.getUniqueId());
                 if (pf == f || fm.isAllied(f, pf)) continue;
@@ -1472,7 +1484,7 @@ public class BotManager implements Listener {
                     double d = e.getLocation().distanceSquared(from);
                     if (d < best) { best = d; bestEnt = candidate; }
                 }
-            } else if (!entityLookup.containsKey(e.getUniqueId()) && !bossByEntity.containsKey(e.getUniqueId())) {
+            } else if (!entityLookup.containsKey(e.getUniqueId()) && !bossByEntity.containsKey(e.getUniqueId()) && !e.hasMetadata("NPC")) {
                 if (e instanceof Monster || e instanceof Phantom) {
                     if (e instanceof Creeper && b.style != CombatStyle.ARCHER && from.distanceSquared(e.getLocation()) <= 36.0) continue;
                     double d = e.getLocation().distanceSquared(from) + 12.0;
@@ -1480,7 +1492,7 @@ public class BotManager implements Listener {
                 }
             } else {
                 Faction bf = getBotFaction(e);
-                if (bf != null && !fm.isAllied(f, bf) && fm.isAtWar(f, bf)) {
+                if (bf != null && bf != f && !fm.isAllied(f, bf) && fm.isAtWar(f, bf)) {
                     double d = e.getLocation().distanceSquared(from);
                     if (d < best) { best = d; bestEnt = candidate; }
                 }
@@ -1501,6 +1513,7 @@ public class BotManager implements Listener {
         double best = range * range;
         Player bestP = null;
         for (Player p : Bukkit.getOnlinePlayers()) {
+            if (p.hasMetadata("NPC") || isBot(p) || isBoss(p)) continue;
             if (!p.getWorld().equals(from.getWorld()) || p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
             Faction pf = fm.getPlayerFaction(p.getUniqueId());
             if (pf == f || fm.isAtWar(f, pf)) {
@@ -1514,6 +1527,7 @@ public class BotManager implements Listener {
     private Player findNearestAnyPlayer(Location from, double range) {
         double best = range * range; Player bestP = null;
         for (Player p : Bukkit.getOnlinePlayers()) {
+            if (p.hasMetadata("NPC") || isBot(p)) continue;
             if (p.getWorld().equals(from.getWorld())) {
                 double d = p.getLocation().distanceSquared(from);
                 if (d < best) { best = d; bestP = p; }
@@ -1525,6 +1539,7 @@ public class BotManager implements Listener {
     private Player findNearestFriendlyPlayer(Faction f, Location from, double range) {
         double best = range * range; Player bestP = null;
         for (Player p : Bukkit.getOnlinePlayers()) {
+            if (p.hasMetadata("NPC") || isBot(p)) continue;
             if (p.getWorld().equals(from.getWorld()) && (fm.getPlayerFaction(p.getUniqueId()) == f || fm.isAllied(f, fm.getPlayerFaction(p.getUniqueId())))) {
                 double d = p.getLocation().distanceSquared(from);
                 if (d < best) { best = d; bestP = p; }
@@ -1570,6 +1585,7 @@ public class BotManager implements Listener {
     private boolean isAnyPlayerNear(Location home, double dist) {
         double d2 = dist * dist;
         for (Player p : Bukkit.getOnlinePlayers()) {
+            if (p.hasMetadata("NPC") || isBot(p)) continue;
             if (p.getWorld().equals(home.getWorld()) && p.getLocation().distanceSquared(home) <= d2) return true;
         }
         return false;
@@ -1595,6 +1611,17 @@ public class BotManager implements Listener {
             case TRADER -> npcUI.openTraderMenu(p, entry.faction);
             case REALTOR -> npcUI.openRealtorMenu(p, entry.faction);
             default -> {}
+        }
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onEntityTarget(EntityTargetLivingEntityEvent e) {
+        if (e.getTarget() == null) return;
+        BotEntry atkBot = entityLookup.get(e.getEntity().getUniqueId());
+        if (atkBot == null) return;
+        Faction vicFac = getAnyFaction(e.getTarget());
+        if (vicFac != null && (atkBot.faction == vicFac || fm.isAllied(atkBot.faction, vicFac))) {
+            e.setCancelled(true);
         }
     }
 
@@ -1641,20 +1668,40 @@ public class BotManager implements Listener {
         }
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onDamageByEntity(EntityDamageByEntityEvent e) {
-        if (e.getDamager() instanceof LivingEntity atk && e.getEntity() instanceof Player victimPlayer) {
-            BotEntry atkBot = entityLookup.get(atk.getUniqueId());
-            if (atkBot == null) { BossState bs = bossByEntity.get(atk.getUniqueId()); if (bs != null) atkBot = bs.entry; }
-            if (atkBot != null && atkBot.meleeWeapon != null && atkBot.meleeWeapon.getType().name().endsWith("_AXE") && victimPlayer.isBlocking()) {
+        // 1. Stop ALL Bot-vs-Same-Faction & Bot-vs-Ally crossfire!
+        Entity damagerEnt = e.getDamager();
+        if (damagerEnt instanceof Projectile proj && proj.getShooter() instanceof Entity shooter) {
+            damagerEnt = shooter;
+        }
+        BotEntry atkBot = entityLookup.get(damagerEnt.getUniqueId());
+        BossState atkBoss = bossByEntity.get(damagerEnt.getUniqueId());
+        if (atkBot != null || atkBoss != null) {
+            Faction atkFac = atkBot != null ? atkBot.faction : atkBoss.faction;
+            Faction vicFac = getAnyFaction(e.getEntity());
+            boolean bossVsHuman = (atkBoss != null && e.getEntity() instanceof Player vp && !vp.hasMetadata("NPC") && !isBot(vp));
+            if (!bossVsHuman && vicFac != null && (atkFac == vicFac || fm.isAllied(atkFac, vicFac))) {
+                e.setCancelled(true);
+                if (e.getDamager() instanceof Projectile p) p.remove();
+                if (atkBot != null) cancelNavigation(atkBot);
+                return;
+            }
+        }
+
+        // 2. Axe Shield Break against blocking Players
+        if (damagerEnt instanceof LivingEntity atk && e.getEntity() instanceof Player victimPlayer && !victimPlayer.hasMetadata("NPC")) {
+            BotEntry ab = atkBot != null ? atkBot : (atkBoss != null ? atkBoss.entry : null);
+            if (ab != null && ab.meleeWeapon != null && ab.meleeWeapon.getType().name().endsWith("_AXE") && victimPlayer.isBlocking()) {
                 victimPlayer.clearActiveItem();
                 victimPlayer.setCooldown(Material.SHIELD, 100);
                 victimPlayer.getWorld().playSound(victimPlayer.getLocation(), Sound.ITEM_SHIELD_BLOCK, 1.0f, 0.55f);
             }
         }
 
+        // 3. Monster attacks non-combatant Citizen/Worker -> flee to Keep & rally Guards!
         BotEntry victimBot = entityLookup.get(e.getEntity().getUniqueId());
-        if (victimBot != null && !victimBot.isCombatant() && !victimBot.isShopNpc() && e.getDamager() instanceof LivingEntity monster
+        if (victimBot != null && !victimBot.isCombatant() && !victimBot.isShopNpc() && damagerEnt instanceof LivingEntity monster
                 && !(monster instanceof Player) && !entityLookup.containsKey(monster.getUniqueId())) {
             if (victimBot.faction.home() != null) navigate(victimBot, victimBot.faction.home(), 1.32f);
             for (BotEntry guard : factionBots.getOrDefault(victimBot.faction.name.toLowerCase(Locale.ROOT), Collections.emptyList())) {
@@ -1665,10 +1712,8 @@ public class BotManager implements Listener {
             return;
         }
 
-        Player attacker = null;
-        if (e.getDamager() instanceof Player p) attacker = p;
-        else if (e.getDamager() instanceof Projectile proj && proj.getShooter() instanceof Player p) attacker = p;
-        if (attacker == null) return;
+        // 4. Human Player hits Bot/Boss -> Friendly-Fire Heal-Only vs Threat/Alarm
+        if (!(damagerEnt instanceof Player attacker) || attacker.hasMetadata("NPC") || isBot(attacker)) return;
 
         BossState victimBoss = bossByEntity.get(e.getEntity().getUniqueId());
         Faction fac = victimBot != null ? victimBot.faction : (victimBoss != null ? victimBoss.faction : null);
@@ -1721,13 +1766,30 @@ public class BotManager implements Listener {
         }
     }
 
+    /**
+     * Suppresses Citizens NPC chat death spam AND stops DeadChest from spawning chests for NPCs.
+     */
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onNpcPlayerDeath(PlayerDeathEvent e) {
+        Player p = e.getEntity();
+        if (isBot(p) || isBoss(p) || p.hasMetadata("NPC")) {
+            e.deathMessage(null);
+            e.setKeepInventory(true);
+            e.setKeepLevel(true);
+            e.getDrops().clear();
+            e.setDroppedExp(0);
+        }
+    }
+
     @EventHandler
     public void onDeath(EntityDeathEvent e) {
         UUID id = e.getEntity().getUniqueId();
         BotEntry b = entityLookup.remove(id);
         if (b != null) {
+            e.getDrops().clear();
+            e.setDroppedExp(0);
             Player killer = e.getEntity().getKiller();
-            if (killer != null) {
+            if (killer != null && !killer.hasMetadata("NPC") && !isBot(killer)) {
                 Faction kf = fm.getPlayerFaction(killer.getUniqueId());
                 if (kf != b.faction && !fm.isAllied(kf, b.faction)) {
                     addThreat(b.faction, killer, 40);
